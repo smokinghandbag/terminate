@@ -49,5 +49,6 @@
       "category": "System;TerminalEmulator",
       "maintainer": "Terminate"
     }
-  }
+  },
+  "license": "MIT"
 }
