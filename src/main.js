@@ -2,7 +2,11 @@ const { app, BrowserWindow, Menu, ipcMain } = require('electron');
 const os = require('node:os');
 const path = require('node:path');
 const pty = require('node-pty');
-const tmux = require('./tmux')('terminate');
+// TERMINATE_SOCKET=default shows the sessions of your everyday tmux server as tabs.
+// Those sessions are shared, so closing a tab only detaches from them.
+const socket = process.env.TERMINATE_SOCKET || 'terminate';
+const shared = socket !== 'terminate';
+const tmux = require('./tmux')(socket);
 
 const isMac = process.platform === 'darwin';
 const ptys = new Map(); // tmux session id -> PTY running `tmux attach`
@@ -80,7 +84,9 @@ function buildMenu() {
 ipcMain.handle('sessions', () => (tmux.bin ? tmux.sessions() : null));
 ipcMain.handle('create', () => tmux.create());
 // A session that is already gone has nothing to kill; its tab closes when the PTY exits.
-ipcMain.handle('kill', (_event, id) => tmux.kill(id).catch(() => {}));
+// Closing a tab kills its session on the private server, and on a shared server ends only this app's
+// client (killing the PTY detaches). Either way the tab goes when the PTY exits.
+ipcMain.handle('close', (_event, id) => (shared ? ptys.get(id)?.kill() : tmux.kill(id).catch(() => {})));
 
 ipcMain.on('attach', (_event, id, cols, rows) => {
   const p = pty.spawn(tmux.bin, tmux.attachArgs(id), {

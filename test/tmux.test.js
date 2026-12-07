@@ -38,9 +38,15 @@ test('creates sessions and reports them in creation order, past ten', async () =
   assert.deepEqual(await ids(), created);
 });
 
-test('applies the app options to the private server', () => {
-  assert.equal(raw('show-options', '-gv', 'status'), 'off');
-  assert.equal(raw('show-options', '-gv', 'mouse'), 'on');
+test('applies the app options to its own sessions, not the whole server', async () => {
+  const [id] = await ids();
+  assert.equal(raw('show-options', '-t', id, '-v', 'status'), 'off');
+  assert.equal(raw('show-options', '-t', id, '-v', 'mouse'), 'on');
+  // The server's defaults are untouched, and a session made by another client sets nothing of its own.
+  assert.notEqual(raw('show-options', '-gv', 'status'), 'off');
+  const other = raw('new-session', '-d', '-P', '-F', '#{session_id}');
+  assert.equal(raw('show-options', '-t', other), '');
+  raw('kill-session', '-t', other);
 });
 
 test('titles a session with what it is running and the folder it is in', async () => {

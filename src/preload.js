@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld('api', {
   platform: process.platform,
   sessions: () => ipcRenderer.invoke('sessions'),
   create: () => ipcRenderer.invoke('create'),
-  kill: (id) => ipcRenderer.invoke('kill', id),
+  close: (id) => ipcRenderer.invoke('close', id),
   attach: (id, cols, rows) => ipcRenderer.send('attach', id, cols, rows),
   write: (id, data) => ipcRenderer.send('write', id, data),
   resize: (id, cols, rows) => ipcRenderer.send('resize', id, cols, rows),
