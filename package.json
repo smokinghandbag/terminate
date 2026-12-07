@@ -1,0 +1,53 @@
+{
+  "name": "terminate",
+  "productName": "Terminate",
+  "version": "0.1.0",
+  "description": "Tabbed tmux terminal",
+  "homepage": "https://github.com/smokinghandbag/terminate",
+  "private": true,
+  "main": "src/main.js",
+  "desktopName": "terminate.desktop",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder",
+    "postinstall": "chmod +x node_modules/node-pty/prebuilds/*/spawn-helper 2>/dev/null || true"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "node-pty": "^1.1.0"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
+  },
+  "allowScripts": {
+    "node-pty@1.1.0": true
+  },
+  "build": {
+    "appId": "local.terminate",
+    "files": [
+      "src/**",
+      "!node_modules/node-pty/prebuilds/win32-*${/*}"
+    ],
+    "asarUnpack": [
+      "node_modules/node-pty/**"
+    ],
+    "npmRebuild": false,
+    "mac": {
+      "target": "dmg",
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "System;TerminalEmulator",
+      "maintainer": "Terminate"
+    }
+  }
+}

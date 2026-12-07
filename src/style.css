@@ -1,0 +1,70 @@
+:root {
+  --strip: #0f0f12;
+  --surface: #1b1b1f; /* active tab and terminal; keep in step with the theme in renderer.js */
+  --hover: #26262c;
+  --text: #d7d7de;
+  --muted: #8b8b96;
+}
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; margin: 0; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  color: var(--text);
+  font: 12px/1 system-ui, sans-serif;
+  user-select: none;
+}
+
+/* The strip doubles as the window's drag handle. */
+#strip {
+  display: flex;
+  align-items: flex-end;
+  height: 38px;
+  padding: 0 8px;
+  background: var(--strip);
+  -webkit-app-region: drag;
+}
+body.darwin #strip { padding-left: 82px; } /* room for the traffic lights */
+
+#tabs { display: flex; min-width: 0; height: 30px; }
+
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 200px; /* shrinks evenly once the strip is full */
+  min-width: 36px;
+  padding: 0 6px 0 12px;
+  border-radius: 8px 8px 0 0;
+  color: var(--muted);
+  -webkit-app-region: no-drag;
+}
+.tab:hover { background: var(--hover); }
+.tab.active { background: var(--surface); color: var(--text); }
+.tab .title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+button {
+  all: unset;
+  flex: none;
+  border-radius: 50%;
+  text-align: center;
+  color: var(--muted);
+  -webkit-app-region: no-drag;
+}
+button:hover { background: #3a3a42; color: var(--text); }
+.close { width: 18px; line-height: 18px; font-size: 14px; }
+#new { width: 24px; line-height: 24px; margin: 0 0 3px 6px; font-size: 17px; }
+
+#panes { flex: 1; min-height: 0; position: relative; }
+
+/* Inactive panes stay laid out (hidden, not removed) so their terminals can always be measured. */
+.pane { position: absolute; inset: 6px 8px; visibility: hidden; }
+.pane.active { visibility: visible; }
+
+.missing { margin: 48px; line-height: 1.8; font-size: 14px; }
+.missing code { user-select: text; padding: 2px 8px; border-radius: 4px; background: var(--hover); }
