@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+"""Terminate remote view: the tmux sessions in a browser, for chosen devices on the tailnet.
+
+Who gets in, checked on every request:
+- It listens on this machine's Tailscale addresses and on loopback, never on the LAN.
+- A caller must be a device Tailscale vouches for (`tailscale whois`), signed in as the same person as
+  this machine, and switched on in Terminate's Home screen. Tagged machines (servers) never get in.
+- The Host and Origin headers must name this server, so a web page elsewhere cannot reach it through
+  the browser of an allowed device.
+- Browsers watch. They can type only while "Typing from the browser" is on.
+
+Standard library only."""
+import base64
+import fcntl
+import hashlib
+import html
+import ipaddress
+import json
+import os
+import pty
+import re
+import select
+import signal
+import socket
+import struct
+import sys
+import termios
+import threading
+import time
+import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import terminate_claude as claude  # noqa: E402
+import terminate_config as config  # noqa: E402
+from terminate_tmux import Tmux  # noqa: E402
+
+SOCKET = os.environ.get('TERMINATE_SOCKET', 'terminate')
+WEB = os.path.join(HERE, 'web')
+STATIC = {
+    '/': ('index.html', 'text/html; charset=utf-8'),
+    '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
+    '/style.css': ('style.css', 'text/css; charset=utf-8'),
+    '/vendor/xterm.js': ('vendor/xterm.js', 'text/javascript; charset=utf-8'),
+    '/vendor/xterm.css': ('vendor/xterm.css', 'text/css; charset=utf-8'),
+    '/vendor/addon-fit.js': ('vendor/addon-fit.js', 'text/javascript; charset=utf-8'),
+}
+WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
+MAX_FRAME = 256 * 1024
+MAX_VIEWERS = 12
+viewers = threading.BoundedSemaphore(MAX_VIEWERS)
+
+# The child only execs tmux, so forking from a threaded server is safe here.
+warnings.filterwarnings('ignore', category=DeprecationWarning, message='.*fork.*')
+
+
+def log(*parts):
+    print(*parts, flush=True)
+
+
+# Who is asking
+
+class Cached:
+    """A slow lookup, remembered for a while per key."""
+    def __init__(self, fetch, seconds):
+        self.fetch, self.seconds, self.values, self.lock = fetch, seconds, {}, threading.Lock()
+
+    def __call__(self, key=None):
+        now = time.monotonic()
+        with self.lock:
+            hit = self.values.get(key)
+            if hit and now - hit[0] < self.seconds:
+                return hit[1]
+        value = self.fetch(key) if key is not None else self.fetch()
+        with self.lock:
+            self.values[key] = (now, value)
+        return value
+
+
+tailnet = Cached(config.tailnet, 20)
+whois = Cached(config.whois, 30)
+
+
+def allowed_hosts(net, port):
+    """Every way this server may be addressed. Anything else in a Host header is a page elsewhere
+    pointing a name at us."""
+    hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
+    if net:
+        for ip in net['ips']:
+            hosts.add(f'[{ip}]:{port}' if ':' in ip else f'{ip}:{port}')
+        if net['name']:
+            hosts.add(f"{net['name']}:{port}".lower())
+            hosts.add(f"{net['name'].split('.')[0]}:{port}".lower())
+    return hosts
+
+
+def access(ip, who, net, devices):
+    """Decide one request. Returns 'ok', or why not: 'outside' (not a tailnet device), 'server' (a
+    tagged machine), 'other-person', 'not-allowed' (the owner's device, not switched on)."""
+    if ipaddress.ip_address(ip).is_loopback or (net and ip in net['ips']):
+        return 'ok'  # this computer
+    if not net or not who:
+        return 'outside'
+    if who['tagged']:
+        return 'server'
+    if not who['login'] or who['login'] != net['login']:
+        return 'other-person'
+    return 'ok' if who['id'] in devices else 'not-allowed'
+
+
+# WebSocket (RFC 6455), the little of it a terminal needs
+
+def ws_accept(key):
+    return base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+
+
+def ws_frame(payload, opcode):
+    """One whole server frame. 1 = text, 2 = bytes, 8 = close, 9 = ping, 10 = pong."""
+    n = len(payload)
+    if n < 126:
+        head = struct.pack('!BB', 0x80 | opcode, n)
+    elif n < 65536:
+        head = struct.pack('!BBH', 0x80 | opcode, 126, n)
+    else:
+        head = struct.pack('!BBQ', 0x80 | opcode, 127, n)
+    return head + payload
+
+
+def ws_parse(buffer):
+    """Take every complete client frame off the front of buffer: [(final, opcode, payload)].
+    ValueError for a frame no browser sends: unmasked, or too large."""
+    frames = []
+    while len(buffer) >= 2:
+        first, second = buffer[0], buffer[1]
+        if not second & 0x80:
+            raise ValueError('unmasked frame')
+        n, at = second & 0x7F, 2
+        if n == 126:
+            if len(buffer) < 4:
+                break
+            n, at = struct.unpack_from('!H', buffer, 2)[0], 4
+        elif n == 127:
+            if len(buffer) < 10:
+                break
+            n, at = struct.unpack_from('!Q', buffer, 2)[0], 10
+        if n > MAX_FRAME:
+            raise ValueError('frame too large')
+        if len(buffer) < at + 4 + n:
+            break
+        mask = buffer[at:at + 4]
+        data = bytes(b ^ mask[i % 4] for i, b in enumerate(buffer[at + 4:at + 4 + n]))
+        frames.append((bool(first & 0x80), first & 0x0F, data))
+        del buffer[:at + 4 + n]
+    return frames
+
+
+# One browser watching one session
+
+def set_size(fd, cols, rows):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', rows, cols, 0, 0))
+
+
+def write_all(fd, data):
+    while data:
+        data = data[os.write(fd, data):]
+
+
+class Viewer:
+    """A tmux client on a PTY, with a WebSocket on the other side."""
+
+    def __init__(self, sock, sid, device, allowed):
+        self.sock, self.sid, self.device, self.allowed = sock, sid, device, allowed
+        self.tmux = Tmux(SOCKET)
+        self.typing = bool(config.load()['remote']['typing'])
+        self.stamp = config.mtime()
+
+    def send(self, **message):
+        self.sock.sendall(ws_frame(json.dumps(message).encode(), 1))
+
+    def run(self):
+        size = self.tmux.client_size(self.sid)
+        if not size:
+            self.send(type='gone')
+            return
+        # Watching: our terminal is exactly the window's size and never changes it.
+        # Typing: an ordinary client, sized by the browser.
+        cols, rows = size
+        pid, fd = pty.fork()
+        if pid == 0:
+            try:
+                os.execve(self.tmux.bin, self.tmux.attach_argv(self.sid, watch=not self.typing), self.tmux.env)
+            finally:
+                os._exit(127)
+        try:
+            set_size(fd, cols, rows)
+            self.send(type='hello', typing=self.typing, cols=cols, rows=rows)
+            self.loop(fd, cols, rows)
+        except (OSError, ValueError):
+            pass  # the browser went away, or sent something that is not a browser's
+        finally:
+            os.close(fd)
+            # Ending the client only detaches. The session keeps running.
+            for sig in (signal.SIGHUP, signal.SIGKILL):
+                try:
+                    os.kill(pid, sig)
+                except ProcessLookupError:
+                    break
+                for _ in range(20):
+                    if os.waitpid(pid, os.WNOHANG)[0]:
+                        return
+                    time.sleep(0.05)
+
+    def loop(self, fd, cols, rows):
+        buffer, message, tick, quiet = bytearray(), bytearray(), time.monotonic(), 0
+        while True:
+            readable, _, _ = select.select([self.sock, fd], [], [], 1.0)
+            if fd in readable:
+                try:
+                    data = os.read(fd, 65536)
+                except OSError:
+                    data = b''
+                if not data:  # the session ended, or was killed
+                    self.send(type='gone')
+                    return
+                self.sock.sendall(ws_frame(data, 2))
+            if self.sock in readable:
+                chunk = self.sock.recv(65536)
+                if not chunk:
+                    return
+                buffer += chunk
+                for final, opcode, data in ws_parse(buffer):
+                    if opcode == 8:
+                        self.sock.sendall(ws_frame(data[:2], 8))
+                        return
+                    if opcode == 9:
+                        self.sock.sendall(ws_frame(data, 10))
+                    elif opcode in (0, 1):
+                        message += data
+                        if len(message) > MAX_FRAME:
+                            raise ValueError('message too large')
+                        if final:
+                            cols, rows = self.handle(fd, json.loads(bytes(message)), cols, rows)
+                            message.clear()
+            now = time.monotonic()
+            if now - tick < 1:
+                continue
+            tick, quiet = now, quiet + 1
+            if config.mtime() != self.stamp:  # a switch moved on the Home screen
+                self.stamp = config.mtime()
+                remote = config.load()['remote']
+                if bool(remote['typing']) != self.typing or not self.allowed(remote['devices']):
+                    self.send(type='again')  # the browser reconnects under the new rules
+                    return
+            if not self.typing:
+                size = self.tmux.client_size(self.sid)
+                if size and size != (cols, rows):
+                    cols, rows = size
+                    set_size(fd, cols, rows)
+                    self.send(type='size', cols=cols, rows=rows)
+            if quiet % 25 == 0:
+                self.sock.sendall(ws_frame(b'', 9))  # keeps phone networks from dropping an idle line
+
+    def handle(self, fd, message, cols, rows):
+        """A message from the browser. Everything is ignored unless typing is on."""
+        if not self.typing or not isinstance(message, dict):
+            return cols, rows
+        if message.get('type') == 'input' and isinstance(message.get('data'), str):
+            write_all(fd, message['data'].encode())
+        elif message.get('type') == 'resize':
+            cols = max(20, min(500, int(message.get('cols', cols))))
+            rows = max(5, min(200, int(message.get('rows', rows))))
+            set_size(fd, cols, rows)
+        return cols, rows
+
+
+# HTTP
+
+REFUSED = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terminate</title>
+<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#1b1b1f;color:#d7d7de;font:16px/1.5 system-ui,sans-serif">
+<div style="max-width:26rem;padding:2rem"><h1 style="font-size:1.3rem;margin:0 0 .6rem">{title}</h1><p style="margin:0;color:#a9a9b4">{text}</p></div>"""
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.1'
+    timeout = 30
+
+    def version_string(self):
+        return 'Terminate'
+
+    def log_message(self, fmt, *args):
+        pass  # viewers are logged where they connect; the rest is noise
+
+    def reply(self, status, body, ctype='text/plain; charset=utf-8'):
+        body = body if isinstance(body, bytes) else body.encode()
+        self.send_response(status)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Content-Security-Policy',
+                         "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                         f"connect-src 'self' ws://{self.headers.get('Host', '')}; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def gate(self, page):
+        """Let the request in, or answer it with a refusal. Returns (device name, still-allowed check)
+        or None."""
+        net = tailnet()
+        port = self.server.server_address[1]
+        if self.headers.get('Host', '').lower() not in allowed_hosts(net, port):
+            self.reply(421, 'This is not an address Terminate answers to.')
+            return None
+        ip = self.client_address[0]
+        local = ipaddress.ip_address(ip).is_loopback or bool(net and ip in net['ips'])
+        who = None if local else whois(ip)
+
+        def allowed(devices):
+            return access(ip, who, net, devices) == 'ok'
+
+        verdict = access(ip, who, net, config.load()['remote']['devices'])
+        if verdict == 'ok':
+            return ('this computer' if local else who['name']), allowed
+        log(f'refused {ip} ({who["name"] if who else "unknown"}): {verdict}')
+        if not page:
+            self.reply(403, json.dumps({'error': verdict}), 'application/json')
+        elif verdict == 'not-allowed':
+            host = html.escape(socket.gethostname())
+            self.reply(403, REFUSED.format(
+                title='This device is not switched on yet',
+                text=f'On <b>{host}</b>, open Terminate, go to Home, and under Remote view switch on '
+                     f'<b>{html.escape(who["name"])}</b>. Then reload this page.'), 'text/html; charset=utf-8')
+        else:
+            self.reply(403, REFUSED.format(title='Terminate is not available here',
+                                           text='This device may not see these terminals.'),
+                       'text/html; charset=utf-8')
+        return None
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        gate = self.gate(page=url.path == '/')
+        if not gate:
+            return
+        device, allowed = gate
+        if url.path in STATIC:
+            name, ctype = STATIC[url.path]
+            with open(os.path.join(WEB, name), 'rb') as f:
+                self.reply(200, f.read(), ctype)
+        elif url.path == '/api/state':
+            self.reply(200, json.dumps(self.state(device)), 'application/json')
+        elif url.path == '/ws':
+            self.websocket(parse_qs(url.query).get('session', [''])[0], device, allowed)
+        else:
+            self.reply(404, 'Not found')
+
+    def state(self, device):
+        info = claude.sessions()
+        sessions = []
+        for s in Tmux(SOCKET).sessions():
+            text, auto = claude.describe(s, info)
+            kind, about = claude.state(s, info)
+            sessions.append({'id': s['id'], 'name': s['name'], 'text': text, 'auto': auto, 'kind': kind,
+                             'about': about, 'color': s['color'], 'clients': int(s['clients'] or 0)})
+        return {'host': socket.gethostname(), 'device': device, 'sessions': sessions,
+                'typing': bool(config.load()['remote']['typing'])}
+
+    def websocket(self, sid, device, allowed):
+        headers = self.headers
+        key = headers.get('Sec-WebSocket-Key', '')
+        if headers.get('Upgrade', '').lower() != 'websocket' or not key:
+            return self.reply(400, 'A WebSocket is expected here.')
+        # A browser always says which page opened the socket. It has to be ours.
+        if headers.get('Origin', '') != f"http://{headers.get('Host', '')}":
+            log(f'refused {self.client_address[0]}: socket opened from {headers.get("Origin", "nowhere")!r}')
+            return self.reply(403, 'Opened from another site.')
+        if not re.fullmatch(r'\$\d+', sid) or sid not in [s['id'] for s in Tmux(SOCKET).sessions()]:
+            return self.reply(404, 'No such session.')
+        if not viewers.acquire(blocking=False):
+            return self.reply(503, 'Too many viewers.')
+        try:
+            self.send_response(101)
+            self.send_header('Upgrade', 'websocket')
+            self.send_header('Connection', 'Upgrade')
+            self.send_header('Sec-WebSocket-Accept', ws_accept(key))
+            self.end_headers()
+            self.wfile.flush()
+            self.connection.settimeout(20)  # a browser that stops reading is let go
+            viewer = Viewer(self.connection, sid, device, allowed)
+            log(f'{device} {"typing in" if viewer.typing else "watching"} session {sid}')
+            viewer.run()
+            log(f'{device} left session {sid}')
+        finally:
+            viewers.release()
+            self.close_connection = True
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, port):
+        self.address_family = socket.AF_INET6 if ':' in address else socket.AF_INET
+        super().__init__((address, port), Handler)
+
+    def handle_error(self, request, client_address):
+        pass  # a dropped connection is not news
+
+
+def main():
+    port = int(config.load()['remote']['port'])
+    servers = {}
+    log(f'Terminate remote view for tmux server "{SOCKET}", port {port}')
+    while True:
+        # Tailscale can come up after us, or change address: keep the listeners matching it.
+        net = config.tailnet()
+        wanted = ['127.0.0.1'] + (net['ips'] if net else [])
+        for address in [a for a in servers if a not in wanted]:
+            servers.pop(address).shutdown()
+            log(f'stopped listening on {address}')
+        for address in wanted:
+            if address in servers:
+                continue
+            try:
+                servers[address] = server = Server(address, port)
+            except OSError as error:
+                log(f'cannot listen on {address}:{port}: {error}')
+                continue
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            log(f'listening on {address}:{port}')
+        time.sleep(20)
+
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    main()

@@ -1,0 +1,264 @@
+"""The remote view: who gets in, the WebSocket framing, and a real browser-style connection against a
+throwaway tmux server. Run: python3 -m unittest -v test_terminate_web (from native/)."""
+import base64
+import http.client
+import json
+import os
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+SOCKET = f'terminate-webtest-{os.getpid()}'
+os.environ['TERMINATE_SOCKET'] = SOCKET
+os.environ['XDG_CONFIG_HOME'] = tempfile.mkdtemp(prefix='terminate-test-')  # never the real settings
+import terminate_config as config  # noqa: E402
+import terminate_web as web  # noqa: E402
+
+NET = {'ips': ['100.64.0.1', 'fd7a::1'], 'name': 'box.tail0.ts.net', 'login': 'me@example.test', 'devices': []}
+MINE = {'id': 'nMINE', 'name': 'my-laptop', 'login': 'me@example.test', 'tagged': False}
+
+
+def raw(*args):
+    return subprocess.run([web.Tmux(SOCKET).bin, '-L', SOCKET, *args], check=True, capture_output=True,
+                          text=True, env=web.Tmux(SOCKET).env).stdout.strip()
+
+
+class AccessTest(unittest.TestCase):
+    def test_this_computer_is_let_in(self):
+        self.assertEqual(web.access('127.0.0.1', None, None, {}), 'ok')
+        self.assertEqual(web.access('::1', None, NET, {}), 'ok')
+        self.assertEqual(web.access('100.64.0.1', None, NET, {}), 'ok')
+
+    def test_a_device_must_be_switched_on(self):
+        self.assertEqual(web.access('100.64.0.9', MINE, NET, {}), 'not-allowed')
+        self.assertEqual(web.access('100.64.0.9', MINE, NET, {'nMINE': 'my-laptop'}), 'ok')
+
+    def test_everyone_else_is_refused_even_if_listed(self):
+        listed = {'nMINE': 'x'}
+        self.assertEqual(web.access('192.168.1.20', None, NET, listed), 'outside')
+        self.assertEqual(web.access('100.64.0.9', None, NET, listed), 'outside')
+        self.assertEqual(web.access('100.64.0.9', MINE, None, listed), 'outside')  # Tailscale is down
+        self.assertEqual(web.access('100.64.0.9', {**MINE, 'tagged': True}, NET, listed), 'server')
+        self.assertEqual(web.access('100.64.0.9', {**MINE, 'login': 'you@example.test'}, NET, listed), 'other-person')
+        self.assertEqual(web.access('100.64.0.9', {**MINE, 'login': ''}, NET, listed), 'other-person')
+
+    def test_hosts(self):
+        hosts = web.allowed_hosts(NET, 3017)
+        for good in ('127.0.0.1:3017', 'localhost:3017', '100.64.0.1:3017', '[fd7a::1]:3017',
+                     'box.tail0.ts.net:3017', 'box:3017'):
+            self.assertIn(good, hosts)
+        for bad in ('evil.example:3017', '100.64.0.1:80', '100.64.0.1', 'box.tail0.ts.net'):
+            self.assertNotIn(bad, hosts)
+        self.assertEqual(web.allowed_hosts(None, 1), {'127.0.0.1:1', 'localhost:1'})
+
+
+def masked(payload, opcode=1, final=True):
+    """A frame as a browser sends it."""
+    mask = os.urandom(4)
+    n = len(payload)
+    head = bytes([(0x80 if final else 0) | opcode])
+    if n < 126:
+        head += bytes([0x80 | n])
+    elif n < 65536:
+        head += bytes([0x80 | 126]) + struct.pack('!H', n)
+    else:
+        head += bytes([0x80 | 127]) + struct.pack('!Q', n)
+    return head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+
+
+class FramingTest(unittest.TestCase):
+    def test_accept_key(self):  # the example in RFC 6455
+        self.assertEqual(web.ws_accept('dGhlIHNhbXBsZSBub25jZQ=='), 's3pPLMBiTxaQ9kYGzzhZRbK+xOo=')
+
+    def test_round_trip_at_every_length_form(self):
+        for n in (0, 5, 125, 126, 65535, 65536, 100000):
+            payload = os.urandom(n)
+            buffer = bytearray(masked(payload, 2))
+            self.assertEqual(web.ws_parse(buffer), [(True, 2, payload)])
+            self.assertEqual(buffer, b'')
+            frame = web.ws_frame(payload, 2)
+            self.assertEqual(frame[0], 0x82)
+            self.assertTrue(frame.endswith(payload))
+
+    def test_partial_and_back_to_back_frames(self):
+        both = masked(b'one') + masked(b'two', final=False)
+        buffer = bytearray(both[:4])
+        self.assertEqual(web.ws_parse(buffer), [])
+        buffer += both[4:] + masked(b'x' * 300)[:50]
+        self.assertEqual(web.ws_parse(buffer), [(True, 1, b'one'), (False, 1, b'two')])
+        self.assertEqual(len(buffer), 50)
+
+    def test_rejects_what_no_browser_sends(self):
+        with self.assertRaises(ValueError):
+            web.ws_parse(bytearray(web.ws_frame(b'unmasked', 1)))
+        with self.assertRaises(ValueError):
+            web.ws_parse(bytearray(masked(b'x' * (web.MAX_FRAME + 1))))
+
+
+class Browser:
+    """Just enough of a browser's WebSocket to talk to the server."""
+
+    def __init__(self, port, sid, origin=None):
+        self.sock = socket.create_connection(('127.0.0.1', port), timeout=5)
+        key = base64.b64encode(os.urandom(16)).decode()
+        self.sock.sendall((f'GET /ws?session=%24{sid[1:]} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n'
+                           f'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n'
+                           f'Sec-WebSocket-Version: 13\r\nOrigin: {origin or f"http://127.0.0.1:{port}"}\r\n\r\n').encode())
+        head = b''
+        while b'\r\n\r\n' not in head:
+            head += self.sock.recv(1)
+        self.status = int(head.split()[1])
+        self.accepted = web.ws_accept(key).encode() in head
+        self.buffer, self.screen, self.messages = bytearray(), b'', []
+
+    def read(self, until, seconds=5):
+        """Collect frames until until() is true. Server frames are unmasked."""
+        end = time.time() + seconds
+        while not until():
+            self.sock.settimeout(max(0.05, end - time.time()))
+            try:
+                chunk = self.sock.recv(65536)
+            except socket.timeout:
+                return False
+            if not chunk:
+                return until()
+            self.buffer += chunk
+            while len(self.buffer) >= 2:
+                n, at = self.buffer[1] & 0x7F, 2
+                if n == 126:
+                    n, at = struct.unpack_from('!H', self.buffer, 2)[0], 4
+                elif n == 127:
+                    n, at = struct.unpack_from('!Q', self.buffer, 2)[0], 10
+                if len(self.buffer) < at + n:
+                    break
+                opcode, data = self.buffer[0] & 0x0F, bytes(self.buffer[at:at + n])
+                del self.buffer[:at + n]
+                if opcode == 1:
+                    self.messages.append(json.loads(data))
+                elif opcode == 2:
+                    self.screen += data
+        return True
+
+    def got(self, kind):
+        return lambda: any(m['type'] == kind for m in self.messages)
+
+    def send(self, **message):
+        self.sock.sendall(masked(json.dumps(message).encode()))
+
+    def close(self):
+        self.sock.close()
+
+
+class ServerTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        web.tailnet = lambda: None  # no Tailscale in the test: only this computer can connect
+        cls.server = web.Server('127.0.0.1', 0)
+        cls.port = cls.server.server_address[1]
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.sid = raw('new-session', '-d', '-P', '-F', '#{session_id}', '-x', '90', '-y', '30', '-c', '/tmp')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        try:
+            path = raw('display-message', '-p', '#{socket_path}')
+            raw('kill-server')
+            os.remove(path)
+        except Exception:
+            pass
+
+    def get(self, path, host=None):
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        conn.request('GET', path, headers={'Host': host or f'127.0.0.1:{self.port}'})
+        response = conn.getresponse()
+        body = response.read()
+        conn.close()
+        return response.status, body, response
+
+    def typing(self, on):
+        settings = config.load()
+        settings['remote']['typing'] = on
+        config.save(settings)
+
+    def pane(self):
+        return raw('capture-pane', '-p', '-t', self.sid)
+
+    def test_1_pages_and_state(self):
+        status, body, response = self.get('/')
+        self.assertEqual(status, 200)
+        self.assertIn(b'Terminate', body)
+        self.assertIn("default-src 'self'", response.getheader('Content-Security-Policy'))
+        for path in web.STATIC:
+            self.assertEqual(self.get(path)[0], 200, path)
+        self.assertEqual(self.get('/../terminate_web.py')[0], 404)
+        self.assertEqual(self.get('/vendor/../../terminate_web.py')[0], 404)
+        status, body, _ = self.get('/api/state')
+        state = json.loads(body)
+        self.assertEqual([s['id'] for s in state['sessions']], [self.sid])
+        self.assertEqual((state['typing'], state['device']), (False, 'this computer'))
+
+    def test_2_a_page_elsewhere_cannot_reach_it(self):
+        self.assertEqual(self.get('/', host='evil.example')[0], 421)  # a name pointed at us
+        self.assertEqual(self.get('/api/state', host=f'evil.example:{self.port}')[0], 421)
+        for origin, sid, status in (('http://evil.example', self.sid, 403),  # a socket from another site
+                                    (None, '$999', 404)):
+            browser = Browser(self.port, sid, origin=origin)
+            self.assertEqual(browser.status, status)
+            browser.close()
+
+    def test_3_watching_cannot_type_or_resize(self):
+        browser = Browser(self.port, self.sid)
+        self.assertEqual(browser.status, 101)
+        self.assertTrue(browser.accepted)
+        self.assertTrue(browser.read(browser.got('hello')))
+        hello = browser.messages[0]
+        self.assertEqual((hello['typing'], hello['cols'], hello['rows']), (False, 90, 31))  # window + status line
+        self.assertTrue(browser.read(lambda: b'$' in browser.screen))  # the shell prompt arrived
+        flags = raw('list-clients', '-t', self.sid, '-F', '#{client_flags}')
+        self.assertIn('read-only', flags)
+        self.assertIn('ignore-size', flags)
+        browser.send(type='input', data='echo typed-while-watching\r')
+        browser.send(type='resize', cols=40, rows=10)
+        time.sleep(0.6)
+        self.assertNotIn('typed-while-watching', self.pane())
+        self.assertEqual(raw('display-message', '-p', '-t', self.sid, '#{window_width}'), '90')
+        # The window changing size elsewhere reaches the browser.
+        raw('resize-window', '-t', self.sid, '-x', '100', '-y', '28')
+        self.assertTrue(browser.read(browser.got('size')))
+        self.assertEqual(browser.messages[-1], {'type': 'size', 'cols': 100, 'rows': 29})
+        # Switching typing on sends every browser back to reconnect.
+        self.typing(True)
+        self.assertTrue(browser.read(browser.got('again')))
+        browser.close()
+
+    def test_4_typing_when_switched_on(self):
+        self.typing(True)
+        browser = Browser(self.port, self.sid)
+        self.assertTrue(browser.read(browser.got('hello')))
+        self.assertTrue(browser.messages[0]['typing'])
+        self.assertNotIn('read-only', raw('list-clients', '-t', self.sid, '-F', '#{client_flags}'))
+        browser.send(type='resize', cols=70, rows=20)
+        browser.send(type='input', data='echo typed-in-the-browser\r')
+        self.assertTrue(browser.read(lambda: browser.screen.count(b'typed-in-the-browser') >= 2))
+        self.assertIn('typed-in-the-browser', self.pane())
+        self.typing(False)
+        self.assertTrue(browser.read(browser.got('again')))
+        browser.close()
+
+    def test_5_a_session_ending_is_told(self):
+        sid = raw('new-session', '-d', '-P', '-F', '#{session_id}')
+        browser = Browser(self.port, sid)
+        self.assertTrue(browser.read(browser.got('hello')))
+        raw('kill-session', '-t', sid)
+        self.assertTrue(browser.read(browser.got('gone')))
+        browser.close()
+
+
+if __name__ == '__main__':
+    unittest.main()

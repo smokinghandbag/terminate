@@ -20,9 +20,10 @@ OPTIONS = {'status': 'off', 'mouse': 'on'}
 # and nothing else in tmux reads them.
 NAME, COLOR = '@terminate-name', '@terminate-color'
 
-FIELDS = ('id', 'name', 'command', 'folder', 'pane_pid', 'label', 'color')
+FIELDS = ('id', 'name', 'command', 'folder', 'pane_pid', 'clients', 'created', 'label', 'color')
 SESSION_FORMAT = '\t'.join(f'#{{{f}}}' for f in (
-    'session_id', 'session_name', 'pane_current_command', 'b:pane_current_path', 'pane_pid', NAME, COLOR))
+    'session_id', 'session_name', 'pane_current_command', 'b:pane_current_path', 'pane_pid',
+    'session_attached', 'session_created', NAME, COLOR))
 
 
 def literal(text):
@@ -90,5 +91,18 @@ class Tmux:
         except subprocess.CalledProcessError:
             return None
 
-    def attach_argv(self, sid):
-        return [self.bin, *self.base, 'attach-session', '-t', sid]
+    def attach_argv(self, sid, watch=False):
+        """The command for one client. A watching client cannot type and leaves the window's size alone."""
+        flags = ['-f', 'read-only,ignore-size'] if watch else []
+        return [self.bin, *self.base, 'attach-session', '-t', sid, *flags]
+
+    def client_size(self, sid):
+        """(columns, rows) a client needs to show the session's window whole: the window plus its
+        status lines. None when the session is gone."""
+        try:
+            width, height, status = self.run(
+                'display-message', '-p', '-t', sid, '#{window_width} #{window_height} #{status}').split()
+        except (subprocess.CalledProcessError, ValueError):
+            return None
+        lines = 0 if status == 'off' else int(status) if status.isdigit() else 1
+        return int(width), int(height) + lines

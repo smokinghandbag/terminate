@@ -1,7 +1,5 @@
 #!/usr/bin/env python3
 """Terminate, native: a tabbed tmux terminal on GTK 3 and VTE (the widget gnome-terminal uses)."""
-import glob
-import json
 import os
 import signal
 import sys
@@ -13,6 +11,9 @@ gi.require_version('Vte', '2.91')
 from gi.repository import Gdk, GLib, Gtk, Pango, Vte  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import terminate_claude as claude  # noqa: E402
+import terminate_config as config  # noqa: E402
+from terminate_home import Home, classes  # noqa: E402
 from terminate_tmux import Tmux  # noqa: E402
 
 # TERMINATE_SOCKET=default shows the sessions of your everyday tmux server as tabs. Those sessions are
@@ -20,8 +21,9 @@ from terminate_tmux import Tmux  # noqa: E402
 SOCKET = os.environ.get('TERMINATE_SOCKET', 'terminate')
 SHARED = SOCKET != 'terminate'
 
-BG, FG, STRIP, MUTED, HOVER, INK = '#1b1b1f', '#d7d7de', '#0f0f12', '#8b8b96', '#26262c', '#121216'
+BG, FG, STRIP, MUTED, HOVER, INK, CARD = '#1b1b1f', '#d7d7de', '#0f0f12', '#8b8b96', '#26262c', '#121216', '#232329'
 # One colour per tab, kept on its session. A new tab takes the colour fewest open tabs use.
+# Keep in step with PALETTE in web/app.js.
 PALETTE = [('Blue', '#7aa2f7'), ('Green', '#9ece6a'), ('Amber', '#e0af68'), ('Rose', '#f7768e'),
            ('Violet', '#bb9af7'), ('Sky', '#7dcfff'), ('Orange', '#ff9e64'), ('Teal', '#73daca')]
 
@@ -38,6 +40,9 @@ notebook > stack {{ background: {BG}; }}
   color: inherit; background: none; border: none; box-shadow: none; -gtk-icon-shadow: none;
   min-width: 18px; min-height: 18px; padding: 0; border-radius: 999px; opacity: 0.75; }}
 .pill button:hover {{ background-color: alpha(currentColor, 0.2); opacity: 1; }}
+.pill.home {{ padding: 5px 14px 5px 11px; background-color: alpha({FG}, 0.08); color: {MUTED}; }}
+.pill.home.hover {{ background-color: alpha({FG}, 0.16); color: {FG}; }}
+.pill.home.active {{ background-color: {FG}; color: {INK}; }}
 
 .strip-button {{
   color: {MUTED}; background: none; border: none; box-shadow: none; -gtk-icon-shadow: none;
@@ -49,13 +54,33 @@ notebook > stack {{ background: {BG}; }}
   background-image: none; border: 2px solid transparent; }}
 .swatch.chosen {{ border-color: {FG}; }}
 .dot {{ min-width: 10px; min-height: 10px; border-radius: 999px; background-color: {MUTED}; }}
-.session-row {{ border-radius: 8px; padding: 6px 8px; }}
+.dot.online {{ background-color: #9ece6a; }}
+.session-row {{ border-radius: 10px; padding: 8px 10px; }}
 .hint {{ font-size: smaller; }}
+
+.home, .home viewport {{ background: {BG}; }}
+.home-title {{ font-size: 26px; font-weight: 700; color: {FG}; }}
+.about {{ color: {MUTED}; font-size: 13px; }}
+.card {{ background: {CARD}; border-radius: 16px; padding: 6px; }}
+.stat-number {{ font-size: 24px; font-weight: 700; color: {FG}; }}
+.option-title {{ font-weight: 600; color: {FG}; }}
+.link {{ color: #7aa2f7; }}
+.off {{ opacity: 0.45; }}
+.tag {{ border-radius: 999px; padding: 1px 9px; font-size: 12px; background-color: alpha({FG}, 0.09); color: {MUTED}; }}
+.primary, .quiet {{
+  border: none; box-shadow: none; background-image: none; -gtk-icon-shadow: none; text-shadow: none;
+  border-radius: 999px; padding: 6px 16px; min-height: 0; }}
+.primary {{ background-color: {FG}; color: {INK}; font-weight: 600; }}
+.primary:hover {{ background-color: #ffffff; }}
+.quiet {{ background-color: alpha({FG}, 0.08); color: {FG}; padding: 4px 13px; }}
+.quiet:hover {{ background-color: alpha({FG}, 0.16); }}
+.quiet.round {{ padding: 4px 11px; }}
 """ + ''.join(
     f""".pill.c{i} {{ background-color: alpha({c}, 0.16); color: {c}; }}
 .pill.c{i}.hover {{ background-color: alpha({c}, 0.3); }}
 .pill.c{i}.active {{ background-color: {c}; color: {INK}; }}
 .swatch.c{i}, .swatch.c{i}:hover, .dot.c{i} {{ background-color: {c}; }}
+.dot.c{i}.working {{ box-shadow: 0 0 0 4px alpha({c}, 0.28); }}
 """ for i, (_name, c) in enumerate(PALETTE))
 
 
@@ -65,40 +90,21 @@ def rgba(spec):
     return c
 
 
-def classes(widget, *names):
+def toggle(widget, name, on):
     ctx = widget.get_style_context()
-    for name in names:
-        ctx.add_class(name)
-    return widget
+    (ctx.add_class if on else ctx.remove_class)(name)
 
 
-def claude_names():
-    """{pid of a tmux pane: name of the Claude Code session running in it}. Claude Code keeps one file per
-    live process; the session is a child of the pane's shell, or the pane's own process."""
-    names = {}
-    for path in glob.glob(os.path.expanduser('~/.claude/sessions/*.json')):
-        try:
-            with open(path) as f:
-                info = json.load(f)
-            pid = str(info['pid'])
-            with open(f'/proc/{pid}/stat') as f:
-                ppid = f.read().rsplit(')', 1)[1].split()[1]
-        except (OSError, ValueError, KeyError, IndexError):
-            continue  # not running any more, or not a file we understand
-        if info.get('name'):
-            name = info['name'].removeprefix('TMUX: ')
-            names[pid] = names[ppid] = name
-    return names
-
-
-def describe(s, claude):
-    """(what the tab shows, the automatic name underneath)."""
-    auto = claude.get(s['pane_pid']) or s['title']
-    return s['label'] or auto, auto
+def hoverable(handle, pill):
+    """A pill lights up under the pointer."""
+    handle.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+    handle.connect('enter-notify-event', lambda *_: toggle(pill, 'hover', True))
+    handle.connect('leave-notify-event',
+                   lambda _w, e: e.detail != Gdk.NotifyType.INFERIOR and toggle(pill, 'hover', False))
 
 
 class Tab:
-    def __init__(self, app, s, claude):
+    def __init__(self, app, s, info):
         self.app, self.sid, self.pid = app, s['id'], None
         self.color = None
         self.term = Vte.Terminal()
@@ -117,14 +123,11 @@ class Tab:
         self.pill.pack_start(self.label, True, True, 0)
         self.pill.pack_start(close, False, False, 0)
         self.handle = Gtk.EventBox(visible_window=False)
-        self.handle.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
         self.handle.add(self.pill)
         self.handle.connect('button-press-event', self.press)
-        self.handle.connect('enter-notify-event', lambda *_: self.hover(True))
-        self.handle.connect('leave-notify-event',
-                            lambda _w, e: e.detail != Gdk.NotifyType.INFERIOR and self.hover(False))
+        hoverable(self.handle, self.pill)
         self.handle.show_all()
-        self.update(s, claude)
+        self.update(s, info)
 
         envv = [f'{k}={v}' for k, v in app.tmux.env.items()]
         self.term.spawn_async(Vte.PtyFlags.DEFAULT, os.path.expanduser('~'),
@@ -147,30 +150,25 @@ class Tab:
             return True
         return False  # a single click selects the tab, as usual
 
-    def hover(self, on):
-        ctx = self.pill.get_style_context()
-        (ctx.add_class if on else ctx.remove_class)('hover')
-
-    def update(self, s, claude):
+    def update(self, s, info):
         """Name, colour and tooltip from the session's current state."""
-        self.text, self.auto = describe(s, claude)
+        self.text, self.auto = claude.describe(s, info)
         self.custom = s['label']
         self.label.set_text(self.text if len(self.text) <= 28 else self.text[:27].rstrip() + '…')
         under = f'{self.auto}\n' if self.custom else ''
         self.handle.set_tooltip_text(f'{under}tmux session {s["name"]} · double-click to rename')
         color = s['color']
         if not (color.isdigit() and int(color) < len(PALETTE)):
-            color = self.app.free_color(self)
+            color = str(self.app.free_color(self))
             self.app.tmux.set_color(self.sid, color)
         self.set_color(int(color))
 
     def set_color(self, index):
         if index == self.color:
             return
-        ctx = self.pill.get_style_context()
         if self.color is not None:
-            ctx.remove_class(f'c{self.color}')
-        ctx.add_class(f'c{index}')
+            toggle(self.pill, f'c{self.color}', False)
+        toggle(self.pill, f'c{index}', True)
         self.color = index
 
     def detach(self):
@@ -184,9 +182,10 @@ class Tab:
 
 class App:
     def __init__(self):
+        self.socket = SOCKET
         self.tmux = Tmux(SOCKET)
         self.tabs = []
-        self.scale = 1.0
+        self.scale = float(config.load().get('scale') or 1.0)
         self.closed = set()  # shared sessions closed here; listed under Sessions, not re-added by refresh
 
         style = Gtk.CssProvider()
@@ -202,26 +201,32 @@ class App:
         self.win.connect('key-press-event', self.key)
 
         if not self.tmux.bin:
+            self.book = None
             self.win.add(Gtk.Label(label='tmux was not found. Install it, then reopen Terminate.\n\n'
                                          'sudo apt install tmux', justify=Gtk.Justification.CENTER))
             self.win.show_all()
             return
 
         self.book = Gtk.Notebook(scrollable=True, show_border=False)
-        self.book.connect('switch-page', lambda _b, page, _n: self.activate(page))
         self.book.set_action_widget(self.strip_buttons(), Gtk.PackType.END)
         self.win.add(self.book)
+
+        # Home is always the first page. Session tabs follow it.
+        self.home = Home(self)
+        hoverable(self.home.handle, self.home.pill)
+        self.book.append_page(self.home.page, self.home.handle)
+        self.book.connect('switch-page', lambda _b, page, _n: self.activate(page))
+        self.book.connect('page-reordered', lambda *_: self.book.reorder_child(self.home.page, 0))
         self.win.show_all()
 
-        if not self.tmux.sessions():
-            self.tmux.create()
-        claude = claude_names()
+        if not SHARED and not self.tmux.sessions():
+            self.tmux.create()  # the private server starts with one session, ready to type in
+        info = claude.sessions()
         for s in self.tmux.sessions():
-            self.add(s, claude)
-        self.book.set_current_page(0)
-        self.activate(self.book.get_nth_page(0))
+            self.add(s, info)
         self.buffer = self.tmux.newest_buffer()
-        self.refresh()
+        self.book.set_current_page(0)
+        self.activate(self.home.page)
         GLib.timeout_add_seconds(1, self.refresh)
 
     def strip_buttons(self):
@@ -232,6 +237,7 @@ class App:
         inner = Gtk.Box(spacing=6)
         inner.pack_start(Gtk.Image.new_from_icon_name('view-list-symbolic', Gtk.IconSize.MENU), False, False, 0)
         self.hidden_label = Gtk.Label()
+        self.hidden_label.set_no_show_all(True)
         inner.pack_start(self.hidden_label, False, False, 0)
         self.list_button.add(inner)
         self.list_pop = Gtk.Popover()
@@ -247,8 +253,8 @@ class App:
 
     # Tabs
 
-    def add(self, s, claude=None):
-        tab = Tab(self, s, claude if claude is not None else claude_names())
+    def add(self, s, info=None):
+        tab = Tab(self, s, info if info is not None else claude.sessions())
         self.tabs.append(tab)
         n = self.book.append_page(tab.term, tab.handle)
         self.book.set_tab_reorderable(tab.term, True)
@@ -266,6 +272,16 @@ class App:
         tab = next((t for t in self.tabs if t.sid == s['id']), None)
         self.book.set_current_page(self.book.page_num(tab.term) if tab else self.add(s))
 
+    def open_all(self):
+        """A tab for every session that has none. Home stays in front."""
+        shown = {t.sid for t in self.tabs}
+        info = claude.sessions()
+        for s in self.tmux.sessions():
+            if s['id'] not in shown:
+                self.closed.discard(s['id'])
+                self.add(s, info)
+        self.refresh()
+
     def close(self, tab):
         """Kill the session on the private server; on a shared one only detach. The tab goes when the
         client exits."""
@@ -280,10 +296,7 @@ class App:
             return
         self.tabs.remove(tab)
         self.book.remove_page(self.book.page_num(tab.term))
-        if not self.tabs:
-            self.quit()
-        else:
-            self.refresh_hidden()
+        self.refresh()  # the last tab closing leaves Home, which shows what is still running
 
     def tab_for(self, page):
         return next((t for t in self.tabs if t.term is page), None)
@@ -292,45 +305,46 @@ class App:
         return self.tab_for(self.book.get_nth_page(self.book.get_current_page()))
 
     def activate(self, page):
+        toggle(self.home.pill, 'active', page is self.home.page)
         for t in self.tabs:
-            ctx = t.pill.get_style_context()
-            (ctx.add_class if t.term is page else ctx.remove_class)('active')
+            toggle(t.pill, 'active', t.term is page)
         tab = self.tab_for(page)
         if tab:
             self.win.set_title(f'{tab.text} — Terminate')
             GLib.idle_add(tab.term.grab_focus)
+        else:
+            self.win.set_title('Terminate')
+            GLib.idle_add(self.home.show)
 
     def free_color(self, tab):
         used = [t.color for t in self.tabs if t is not tab and t.color is not None]
         return min(range(len(PALETTE)), key=lambda i: (used.count(i), i))
 
     def refresh(self):
-        """Once a second: names, sessions started elsewhere, and text copied in tmux."""
-        if not self.tabs:
-            return False
-        claude = claude_names()
+        """Once a second: names, sessions started elsewhere, the overview, and text copied in tmux."""
+        info = claude.sessions()
+        sessions = self.tmux.sessions()
         shown = {t.sid: t for t in self.tabs}
-        for s in self.tmux.sessions():
+        for s in sessions:
             if s['id'] in shown:
-                shown[s['id']].update(s, claude)
+                shown[s['id']].update(s, info)
             elif SHARED and s['id'] not in self.closed:
-                self.add(s, claude)
+                self.add(s, info)
+        shown = {t.sid for t in self.tabs}
+        hidden = sum(1 for s in sessions if s['id'] not in shown)
+        self.hidden_label.set_text(f'{hidden} hidden' if hidden else '')
+        self.hidden_label.set_visible(bool(hidden))
         tab = self.current()
         if tab:
             self.win.set_title(f'{tab.text} — Terminate')
-        self.refresh_hidden()
+        else:
+            self.home.update(sessions, info)
         # tmux copies a mouse drag into a paste buffer; VTE ignores the OSC 52 that would carry it.
         buf = self.tmux.newest_buffer()
         if buf and buf != self.buffer:
             Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(buf[1], -1)
         self.buffer = buf
         return True
-
-    def refresh_hidden(self):
-        shown = {t.sid for t in self.tabs}
-        hidden = sum(1 for s in self.tmux.sessions() if s['id'] not in shown)
-        self.hidden_label.set_text(f'{hidden} hidden' if hidden else '')
-        self.hidden_label.set_visible(bool(hidden))
 
     # Popovers
 
@@ -352,8 +366,7 @@ class App:
             tab.set_color(index)
             self.tmux.set_color(tab.sid, index)
             for i, b in enumerate(buttons):
-                ctx = b.get_style_context()
-                (ctx.add_class if i == index else ctx.remove_class)('chosen')
+                toggle(b, 'chosen', i == index)
 
         for i, (name, _c) in enumerate(PALETTE):
             b = classes(Gtk.Button(), 'swatch', f'c{i}', *(['chosen'] if i == tab.color else []))
@@ -400,10 +413,10 @@ class App:
         head.set_margin_start(8)
         head.set_margin_bottom(4)
         box.pack_start(head, False, False, 0)
-        claude = claude_names()
+        info = claude.sessions()
         shown = {t.sid for t in self.tabs}
         for s in self.tmux.sessions():
-            text, auto = describe(s, claude)
+            text, auto = claude.describe(s, info)
             row = Gtk.Box(spacing=10)
             dot = classes(Gtk.Box(valign=Gtk.Align.CENTER), 'dot',
                           *([f'c{s["color"]}'] if s['color'].isdigit() else []))
@@ -429,29 +442,31 @@ class App:
             return False  # typing in a popover
         ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
         shift = event.state & Gdk.ModifierType.SHIFT_MASK
-        if not ctrl or not getattr(self, 'book', None):
+        if not ctrl or not self.book:
             return False
         name = (Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or '').lower()
         tab = self.current()
-        n = self.book.get_n_pages()
+        n = self.book.get_n_pages()  # Home is page 0, so tab 1 is page 1
+        go = self.book.set_current_page
         if shift:
             actions = {
                 't': self.new_tab,
                 'w': lambda: tab and self.close(tab),
                 'r': lambda: tab and self.edit(tab),
                 's': lambda: self.list_button.set_active(True),
+                'h': lambda: go(0),
                 'c': lambda: tab and tab.term.copy_clipboard_format(Vte.Format.TEXT),
                 'v': lambda: tab and tab.term.paste_clipboard(),
                 'q': self.quit,
-                'iso_left_tab': lambda: self.book.set_current_page((self.book.get_current_page() - 1) % n),
+                'iso_left_tab': lambda: go((self.book.get_current_page() - 1) % n),
             }
         else:
             actions = {
-                'tab': lambda: self.book.set_current_page((self.book.get_current_page() + 1) % n),
-                '9': lambda: self.book.set_current_page(n - 1),
+                'tab': lambda: go((self.book.get_current_page() + 1) % n),
+                '9': lambda: go(n - 1),
                 '0': lambda: self.zoom(None),
             }
-            actions.update({str(i): (lambda i=i: self.book.set_current_page(i - 1)) for i in range(1, 9)})
+            actions.update({str(i): (lambda i=i: i < n and go(i)) for i in range(1, 9)})
         if name in ('equal', 'plus', 'kp_add'):
             actions[name] = lambda: self.zoom(1.1)
         if name in ('minus', 'kp_subtract') and not shift:
@@ -462,9 +477,14 @@ class App:
         return False
 
     def zoom(self, factor):
+        """Text size in every tab, kept for next time."""
         self.scale = 1.0 if factor is None else min(3.0, max(0.5, self.scale * factor))
         for t in self.tabs:
             t.term.set_font_scale(self.scale)
+        settings = config.load()
+        settings['scale'] = round(self.scale, 3)
+        config.save(settings)
+        self.home.size.set_text(f'{round(self.scale * 100)}%')
 
     def quit(self, *_):
         # Ending our clients only detaches. The sessions keep running.

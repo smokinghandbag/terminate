@@ -5,8 +5,12 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 share="$HOME/.local/share/terminate"
 mkdir -p "$share" "$HOME/.local/bin" "$HOME/.local/share/applications"
-install -m 644 "$here/terminate_tmux.py" "$share/"
-install -m 755 "$here/terminate.py" "$share/"
+mkdir -p "$share/web/vendor"
+install -m 644 "$here"/terminate_tmux.py "$here"/terminate_claude.py "$here"/terminate_config.py \
+  "$here"/terminate_home.py "$share/"
+install -m 755 "$here/terminate.py" "$here/terminate_web.py" "$share/"
+install -m 644 "$here"/web/index.html "$here"/web/app.js "$here"/web/style.css "$share/web/"
+install -m 644 "$here"/web/vendor/* "$share/web/vendor/"
 ln -sf "$share/terminate.py" "$HOME/.local/bin/terminate"
 socket=${TERMINATE_SOCKET:-terminate}
 cat > "$HOME/.local/share/applications/terminate.desktop" <<DESKTOP
@@ -20,4 +24,8 @@ Terminal=false
 Categories=System;TerminalEmulator;
 StartupWMClass=terminate.py
 DESKTOP
+# A running remote view keeps serving the old files until it restarts.
+if systemctl --user is-active --quiet terminate-web.service 2>/dev/null; then
+  systemctl --user restart terminate-web.service
+fi
 echo "Installed. Run 'terminate' or pick Terminate from the menu (tmux server: $socket)."
