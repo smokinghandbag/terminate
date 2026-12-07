@@ -7,7 +7,9 @@ Who gets in, checked on every request:
   this machine, and switched on in Terminate's Home screen. Tagged machines (servers) never get in.
 - The Host and Origin headers must name this server, so a web page elsewhere cannot reach it through
   the browser of an allowed device.
-- Browsers watch. They can type only while "Typing from the browser" is on.
+- Browsers watch. They can type, open terminals and end sessions only while "Control from the
+  browser" is on.
+- Nothing is served through a reverse proxy, which would hide who is calling: see via_proxy().
 
 Standard library only."""
 import base64
@@ -83,10 +85,10 @@ tailnet = Cached(config.tailnet, 20)
 whois = Cached(config.whois, 30)
 
 
-def allowed_hosts(net, port):
+def allowed_hosts(net, port, names=()):
     """Every way this server may be addressed. Anything else in a Host header is a page elsewhere
-    pointing a name at us."""
-    hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
+    pointing a name at us. names are the owner's own DNS names for this machine's Tailscale address."""
+    hosts = {f'127.0.0.1:{port}', f'localhost:{port}'} | {f'{name}:{port}'.lower() for name in names}
     if net:
         for ip in net['ips']:
             hosts.add(f'[{ip}]:{port}' if ':' in ip else f'{ip}:{port}')
@@ -94,6 +96,19 @@ def allowed_hosts(net, port):
             hosts.add(f"{net['name']}:{port}".lower())
             hosts.add(f"{net['name'].split('.')[0]}:{port}".lower())
     return hosts
+
+
+def via_proxy(host, names):
+    """The name a request came in under when it reached us through a reverse proxy: one of our names
+    without our port (a proxy listens on 80 or 443), else None.
+
+    A proxy hides who is calling: every request arrives from the proxy itself, and the address it
+    reports in a header can be forged by anything the proxy trusts. So nothing is served that way.
+    The browser is sent to the direct address, where Tailscale says exactly which device it is."""
+    bare = host.lower()
+    for suffix in (':443', ':80'):
+        bare = bare.removesuffix(suffix)
+    return bare if bare in [n.lower() for n in names] else None
 
 
 def access(ip, who, net, devices):
@@ -184,6 +199,10 @@ class Viewer:
         if not size:
             self.send(type='gone')
             return
+        if self.typing:
+            for s in self.tmux.sessions():
+                if s['id'] == self.sid:
+                    self.tmux.mouse_on(s)  # the wheel scrolls the session's history
         # Watching: our terminal is exactly the window's size and never changes it.
         # Typing: an ordinary client, sized by the browser.
         cols, rows = size
@@ -313,8 +332,18 @@ class Handler(BaseHTTPRequestHandler):
         or None."""
         net = tailnet()
         port = self.server.server_address[1]
-        if self.headers.get('Host', '').lower() not in allowed_hosts(net, port):
-            self.reply(421, 'This is not an address Terminate answers to.')
+        host = self.headers.get('Host', '').lower()
+        names = config.load()['remote']['names']
+        if host not in allowed_hosts(net, port, names):
+            name = via_proxy(host, names)
+            if name and self.command == 'GET' and self.path.startswith('/'):
+                self.send_response(302)
+                self.send_header('Location', f'http://{name}:{port}{self.path}')
+                self.send_header('Content-Length', '0')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+            else:
+                self.reply(421, 'This is not an address Terminate answers to.')
             return None
         ip = self.client_address[0]
         local = ipaddress.ip_address(ip).is_loopback or bool(net and ip in net['ips'])
@@ -358,6 +387,44 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.reply(404, 'Not found')
 
+    def do_POST(self):
+        """Changes: open a terminal, end a session. Only while control from the browser is on, and
+        only from our own pages."""
+        gate = self.gate(page=False)
+        if not gate:
+            return
+        device, _allowed = gate
+        if self.headers.get('Origin', '') != f"http://{self.headers.get('Host', '')}":
+            log(f'refused {self.client_address[0]}: change sent from {self.headers.get("Origin", "nowhere")!r}')
+            return self.reply(403, json.dumps({'error': 'another-site'}), 'application/json')
+        if not config.load()['remote']['typing']:
+            return self.reply(403, json.dumps({'error': 'watch-only'}), 'application/json')
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            body = json.loads(self.rfile.read(length) or b'{}') if 0 <= length <= 4096 else None
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return self.reply(400, json.dumps({'error': 'bad-request'}), 'application/json')
+        tmux = Tmux(SOCKET)
+        path = urlsplit(self.path).path
+        if path == '/api/sessions':
+            if not tmux.running():  # a tmux server started from this service would die with it
+                return self.reply(409, json.dumps({'error': 'no-server'}), 'application/json')
+            sid = tmux.create()
+            log(f'{device} opened session {sid}')
+            self.reply(200, json.dumps({'id': sid}), 'application/json')
+        elif path == '/api/sessions/end':
+            sid = body.get('id')
+            if not isinstance(sid, str) or not re.fullmatch(r'\$\d+', sid) \
+                    or sid not in [s['id'] for s in tmux.sessions()]:
+                return self.reply(404, json.dumps({'error': 'no-session'}), 'application/json')
+            tmux.kill(sid)
+            log(f'{device} ended session {sid}')
+            self.reply(200, json.dumps({'ended': sid}), 'application/json')
+        else:
+            self.reply(404, 'Not found')
+
     def state(self, device):
         info = claude.sessions()
         sessions = []
@@ -365,7 +432,8 @@ class Handler(BaseHTTPRequestHandler):
             text, auto = claude.describe(s, info)
             kind, about = claude.state(s, info)
             sessions.append({'id': s['id'], 'name': s['name'], 'text': text, 'auto': auto, 'kind': kind,
-                             'about': about, 'color': s['color'], 'clients': int(s['clients'] or 0)})
+                             'about': about, 'color': s['color'], 'clients': int(s['clients'] or 0),
+                             'created': s['created']})
         return {'host': socket.gethostname(), 'device': device, 'sessions': sessions,
                 'typing': bool(config.load()['remote']['typing'])}
 

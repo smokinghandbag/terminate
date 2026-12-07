@@ -139,8 +139,9 @@ class Home:
         self.typing = Gtk.Switch()
         self.typing.connect('notify::active', self.on_typing)
         self.typing_row, _text, _words = self.option(
-            'Typing from the browser',
-            'Off: browsers can only watch. On: the devices you allowed can type into your sessions.', self.typing)
+            'Control from the browser',
+            'Off: browsers can only watch. On: the devices you allowed can type, open terminals and end sessions.',
+            self.typing)
         card.pack_start(self.typing_row, False, False, 0)
 
         self.autostart = Gtk.Switch()
@@ -193,7 +194,9 @@ class Home:
             about = 'On, but Tailscale is not running on this computer, so nothing can connect.'
         else:
             about = 'On. Open this on a device you allowed below:'
-            self.link_text.set_text(f"http://{net['name']}:{settings['remote']['port']}")
+            # The owner's own name for this machine, when there is one, else Tailscale's.
+            name = (settings['remote']['names'] or [net['name']])[0]
+            self.link_text.set_text(f"http://{name}:{settings['remote']['port']}")
         self.remote_about.set_text(about)
         self.link.set_visible(bool(running and net))
         self.typing.set_active(bool(settings['remote']['typing']))
@@ -271,7 +274,14 @@ class Home:
             button.add(row)
             button.set_tooltip_text(f"{s['title']} · tmux session {s['name']}")
             button.connect('clicked', lambda _b, s=s: self.app.open(s))
-            self.rows.pack_start(button, False, False, 0)
+            end = classes(Gtk.Button(label='End', valign=Gtk.Align.CENTER), 'end')
+            end.set_tooltip_text('End this session')
+            end.connect('clicked', lambda _b, s=s, text=text: self.app.end(s, text))
+            line = Gtk.Box(spacing=4)
+            line.set_margin_end(6)
+            line.pack_start(button, True, True, 0)
+            line.pack_start(end, False, False, 0)
+            self.rows.pack_start(line, False, False, 0)
         if not facts:
             self.rows.pack_start(label('No sessions are running. Start one with New session.', 'about',
                                        margin=12), False, False, 0)

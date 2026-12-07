@@ -20,10 +20,10 @@ OPTIONS = {'status': 'off', 'mouse': 'on'}
 # and nothing else in tmux reads them.
 NAME, COLOR = '@terminate-name', '@terminate-color'
 
-FIELDS = ('id', 'name', 'command', 'folder', 'pane_pid', 'clients', 'created', 'label', 'color')
+FIELDS = ('id', 'name', 'command', 'folder', 'pane_pid', 'clients', 'created', 'mouse', 'label', 'color')
 SESSION_FORMAT = '\t'.join(f'#{{{f}}}' for f in (
     'session_id', 'session_name', 'pane_current_command', 'b:pane_current_path', 'pane_pid',
-    'session_attached', 'session_created', NAME, COLOR))
+    'session_attached', 'session_created', 'mouse', NAME, COLOR))
 
 
 def literal(text):
@@ -64,6 +64,21 @@ class Tmux:
             args += ['set', '-t', sid, name, value, ';']
         self.run(*args)
         return sid
+
+    def running(self):
+        """Is the tmux server up? Starting it is left to the desktop: a server started from a
+        background service dies with that service."""
+        try:
+            self.run('list-sessions', '-F', '')
+            return True
+        except subprocess.CalledProcessError:
+            return False
+
+    def mouse_on(self, s):
+        """Let the wheel scroll a session's history. Without tmux's mouse mode a terminal turns the
+        wheel into arrow keys, which only walk through the program's input history."""
+        if s['mouse'] != '1':  # tmux reports an on/off option as 1 or 0
+            self.run('set', '-t', s['id'], 'mouse', 'on')
 
     def kill(self, sid):
         try:

@@ -75,6 +75,10 @@ notebook > stack {{ background: {BG}; }}
 .quiet {{ background-color: alpha({FG}, 0.08); color: {FG}; padding: 4px 13px; }}
 .quiet:hover {{ background-color: alpha({FG}, 0.16); }}
 .quiet.round {{ padding: 4px 11px; }}
+.end {{
+  border: none; box-shadow: none; background: none; background-image: none; text-shadow: none;
+  border-radius: 999px; padding: 4px 12px; min-height: 0; color: {MUTED}; font-size: 13px; }}
+.end:hover {{ background-color: alpha(#f7768e, 0.18); color: #f7768e; }}
 """ + ''.join(
     f""".pill.c{i} {{ background-color: alpha({c}, 0.16); color: {c}; }}
 .pill.c{i}.hover {{ background-color: alpha({c}, 0.3); }}
@@ -128,6 +132,7 @@ class Tab:
         hoverable(self.handle, self.pill)
         self.handle.show_all()
         self.update(s, info)
+        app.tmux.mouse_on(s)  # the wheel scrolls the session's history
 
         envv = [f'{k}={v}' for k, v in app.tmux.env.items()]
         self.term.spawn_async(Vte.PtyFlags.DEFAULT, os.path.expanduser('~'),
@@ -281,6 +286,22 @@ class App:
                 self.closed.discard(s['id'])
                 self.add(s, info)
         self.refresh()
+
+    def end(self, s, text):
+        """End a session for good, after asking. Its tab, here and anywhere else, goes with it."""
+        dialog = Gtk.MessageDialog(transient_for=self.win, modal=True, message_type=Gtk.MessageType.WARNING,
+                                   text=f'End “{text}”?')
+        dialog.format_secondary_text('This closes the tmux session and stops whatever is running in it. '
+                                     'It cannot be undone.')
+        dialog.add_button('Cancel', Gtk.ResponseType.CANCEL)
+        classes(dialog.add_button('End session', Gtk.ResponseType.OK), 'destructive-action')
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        answer = dialog.run()
+        dialog.destroy()
+        if answer == Gtk.ResponseType.OK:
+            self.tmux.kill(s['id'])
+            self.closed.discard(s['id'])
+            GLib.timeout_add(300, lambda: self.refresh() and False)
 
     def close(self, tab):
         """Kill the session on the private server; on a shared one only detach. The tab goes when the

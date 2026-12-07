@@ -181,6 +181,19 @@ class ServerTest(unittest.TestCase):
         conn.close()
         return response.status, body, response
 
+    def post(self, path, body=None, origin=None, host=None):
+        host = host or f'127.0.0.1:{self.port}'
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        conn.request('POST', path, body=json.dumps(body or {}),
+                     headers={'Host': host, 'Origin': origin or f'http://{host}', 'Content-Type': 'application/json'})
+        response = conn.getresponse()
+        text = response.read()
+        conn.close()
+        try:
+            return response.status, json.loads(text)
+        except ValueError:
+            return response.status, text
+
     def typing(self, on):
         settings = config.load()
         settings['remote']['typing'] = on
@@ -258,6 +271,70 @@ class ServerTest(unittest.TestCase):
         raw('kill-session', '-t', sid)
         self.assertTrue(browser.read(browser.got('gone')))
         browser.close()
+
+
+    def test_6_own_names_are_answered_directly_and_only_redirected_through_a_proxy(self):
+        settings = config.load()
+        settings['remote']['names'] = ['term.example.test']
+        config.save(settings)
+        direct = f'term.example.test:{self.port}'
+        self.assertEqual(self.get('/', host=direct)[0], 200)
+        self.assertEqual(self.get('/api/state', host=direct.upper())[0], 200)
+        # Without our port the request came through a reverse proxy, which hides who is calling:
+        # nothing is served, the browser is sent to the direct address.
+        for proxied in ('term.example.test', 'term.example.test:443', 'TERM.example.test'):
+            status, body, response = self.get('/#%241', host=proxied)
+            self.assertEqual((status, body), (302, b''))
+            self.assertEqual(response.getheader('Location'), f'http://term.example.test:{self.port}/#%241')
+        self.assertEqual(self.get('/api/state', host='term.example.test')[0], 302)
+        self.assertEqual(self.post('/api/sessions', host='term.example.test')[0], 421)
+        self.assertEqual(self.get('/', host='other.example.test')[0], 421)
+        self.assertEqual(self.get('/', host='term.example.test:8080')[0], 421)
+
+    def test_7_changes_need_control_and_our_own_page(self):
+        before = raw('list-sessions', '-F', '#{session_id}').split()
+        self.typing(False)
+        self.assertEqual(self.post('/api/sessions'), (403, {'error': 'watch-only'}))
+        self.assertEqual(self.post('/api/sessions/end', {'id': self.sid}), (403, {'error': 'watch-only'}))
+        self.typing(True)
+        self.assertEqual(self.post('/api/sessions', origin='http://evil.example'), (403, {'error': 'another-site'}))
+        self.assertEqual(self.post('/api/sessions', host='evil.example')[0], 421)
+        self.assertEqual(raw('list-sessions', '-F', '#{session_id}').split(), before)  # nothing got through
+
+        status, made = self.post('/api/sessions')
+        self.assertEqual(status, 200)
+        self.assertRegex(made['id'], r'^\$\d+$')
+        self.assertIn(made['id'], raw('list-sessions', '-F', '#{session_id}').split())
+        self.assertEqual(raw('show-options', '-t', made['id'], '-v', 'mouse'), 'on')
+        state = json.loads(self.get('/api/state')[1])
+        self.assertTrue(all(s['created'].isdigit() for s in state['sessions']))
+
+        self.assertEqual(self.post('/api/sessions/end', {'id': '$999'}), (404, {'error': 'no-session'}))
+        self.assertEqual(self.post('/api/sessions/end', {'id': f"{made['id']}; kill-server"})[0], 404)
+        self.assertEqual(self.post('/api/sessions/end', {'id': made['id']}), (200, {'ended': made['id']}))
+        self.assertEqual(raw('list-sessions', '-F', '#{session_id}').split(), before)
+        self.typing(False)
+
+    def test_8_a_typing_browser_gets_the_wheel(self):
+        sid = raw('new-session', '-d', '-P', '-F', '#{session_id}')
+        self.assertEqual(raw('display-message', '-p', '-t', sid, '#{mouse}'), '0')
+        self.typing(True)
+        browser = Browser(self.port, sid)
+        self.assertTrue(browser.read(browser.got('hello')))
+        self.assertEqual(raw('display-message', '-p', '-t', sid, '#{mouse}'), '1')
+        browser.close()
+        self.typing(False)
+        raw('kill-session', '-t', sid)
+
+
+class ProxyTest(unittest.TestCase):
+    def test_which_requests_came_through_a_proxy(self):
+        names = ['Term.Example.test']
+        for host in ('term.example.test', 'term.example.test:443', 'term.example.test:80', 'TERM.EXAMPLE.TEST'):
+            self.assertEqual(web.via_proxy(host, names), 'term.example.test')
+        for host in ('term.example.test:3017', 'other.example.test', 'term.example.test.evil.example', ''):
+            self.assertIsNone(web.via_proxy(host, names))
+        self.assertIsNone(web.via_proxy('term.example.test', []))
 
 
 if __name__ == '__main__':

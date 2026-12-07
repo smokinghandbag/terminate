@@ -49,8 +49,17 @@ until the app restarts.
 
 The first tab (Ctrl+Shift+H) is Home: how many sessions are running, which
 Claude Code sessions are working or idle, which sessions have no tab, and the
-app's switches (remote view, typing from the browser, open at login, text
-size). Closing the last tab leaves you on Home.
+app's switches (remote view, control from the browser, open at login, text
+size). Each session has an **End** button, which asks first and then closes
+the tmux session for good. Closing the last tab leaves you on Home.
+
+### Mouse
+
+Terminate turns tmux's mouse mode on for every session it opens, so the wheel
+scrolls the session's history (scroll back down, or press `q`, to return).
+Without it a terminal turns the wheel into arrow keys, which only walk
+through the program's input history. With it, dragging selects in tmux and
+copies on release; hold Shift while dragging for a plain selection.
 
 ### Remote view
 
@@ -72,11 +81,33 @@ Who can open it:
 What it can do:
 
 - **Watch** (default): the browser sees the session's window exactly as it is
-  and cannot type, resize or scroll it. The text shrinks to fit the screen's
-  width; A− / A+ pick a size instead.
-- **Typing from the browser** (a switch on Home): the browser becomes an
-  ordinary tmux client. The window then follows the size of whichever client
-  typed last, as tmux always does.
+  and cannot type, resize or scroll it. The whole window is scaled to fit the
+  screen; A− / A+ pick a text size instead, and then the terminal scrolls.
+- **Control from the browser** (a switch on Home): the browser becomes an
+  ordinary tmux client and can type, open a new terminal (+) and end a session
+  from its Home page (End, then a second press). The window then follows the
+  size of whichever client typed last, as tmux always does.
+- Either way, each browser arranges its own strip: drag a pill to move it, ×
+  closes a tab in that browser only (the session keeps running and stays on
+  its Home page). The arrangement is kept in that browser.
+
+#### Your own name for it
+
+Point a DNS name at this machine's Tailscale address and list it:
+
+```json
+{ "remote": { "names": ["term.example.com"] } }
+```
+
+`http://term.example.com:3017` is then answered like the Tailscale name.
+
+Do not put a reverse proxy in front of it. A proxy hides who is calling: every
+request arrives from the proxy, and the address it passes along in a header
+can be forged by anything the proxy trusts (its LAN, other containers, a CDN).
+If a request for one of your names arrives without the port, which is what a
+proxy on 80/443 sends, Terminate serves nothing and redirects the browser to
+the direct address, where Tailscale says exactly which device is asking. So a
+proxy host for the name still works as a shortcut to type.
 
 The server needs nothing beyond Python's standard library; xterm.js is
 vendored in `web/vendor/`.

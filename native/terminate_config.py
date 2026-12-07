@@ -15,8 +15,9 @@ DEFAULTS = {
     'scale': 1.0,  # text size in the desktop app
     'remote': {
         'port': 3017,
-        'typing': False,  # off: browsers can only watch
+        'typing': False,  # off: browsers can only watch. On: they type, open terminals, end sessions
         'devices': {},    # Tailscale node id -> name, for the devices allowed to connect
+        'names': [],      # other DNS names that point at this machine's Tailscale address
     },
 }
 

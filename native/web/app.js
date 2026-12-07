@@ -1,5 +1,5 @@
 // Terminate in a browser: Home lists the sessions, a pill opens one. The server decides what this
-// device may do; when typing is off, nothing typed here is sent.
+// device may do; while control is off, nothing typed or pressed here changes anything there.
 
 // Keep in step with PALETTE in terminate.py.
 const PALETTE = ['#7aa2f7', '#9ece6a', '#e0af68', '#f7768e', '#bb9af7', '#7dcfff', '#ff9e64', '#73daca'];
@@ -11,21 +11,55 @@ const el = (tag, className, text) => {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
+  if (tag === 'button') node.type = 'button';
   return node;
 };
 
 let state = { host: '', device: '', typing: false, sessions: [] };
+let loaded = false;
 let current = null;    // id of the session on screen, or null on Home
 let term = null;
 let fitAddon = null;
 let socket = null;
 let typing = false;    // what the server granted this connection
 let size = null;       // { cols, rows } of the window while watching
-let fontChoice = null; // null = fit the window to the screen's width
+let fontChoice = null; // null = fit the window to the screen
 let retryTimer = null;
+let confirming = null; // id of the session whose "End" is waiting for a yes
+let dragging = false;
+let drawn = '';        // what render() last drew, so an unchanged state redraws nothing
+
+// This browser's own arrangement: which tabs are closed here, and their order. Sessions are known by
+// id and start time, because tmux hands the same ids out again after a restart.
+const store = {
+  get(name, fallback) {
+    try { return JSON.parse(localStorage.getItem(name)) ?? fallback; } catch { return fallback; }
+  },
+  set(name, value) {
+    try { localStorage.setItem(name, JSON.stringify(value)); } catch { /* private window: lasts until reload */ }
+  },
+};
+let order = store.get('terminate.order', []);
+let closed = new Set(store.get('terminate.closed', []));
+const keyOf = (session) => `${session.id}:${session.created}`;
 
 const colour = (session) => PALETTE[Number(session.color)] || '#8b8b96';
 const sessionById = (id) => state.sessions.find((s) => s.id === id);
+const isClosed = (session) => closed.has(keyOf(session));
+const openTabs = () => state.sessions
+  .filter((s) => !isClosed(s))
+  .map((s, i) => ({ s, at: order.indexOf(keyOf(s)), i }))
+  .sort((a, b) => (a.at < 0 ? 1e6 + a.i : a.at) - (b.at < 0 ? 1e6 + b.i : b.at))
+  .map((entry) => entry.s);
+
+function saveArrangement() {
+  // Forget sessions that no longer exist.
+  const alive = new Set(state.sessions.map(keyOf));
+  order = order.filter((k) => alive.has(k));
+  closed = new Set([...closed].filter((k) => alive.has(k)));
+  store.set('terminate.order', order);
+  store.set('terminate.closed', [...closed]);
+}
 
 // State
 
@@ -39,28 +73,59 @@ async function refresh() {
   if (response.status === 403) return location.reload(); // switched off: show why
   if (!response.ok) return;
   state = await response.json();
+  loaded = true;
   render();
+}
+
+async function change(path, body) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}),
+    });
+  } catch {
+    flash('Could not reach the computer.');
+    return null;
+  }
+  if (response.ok) return response.json();
+  const { error } = await response.json().catch(() => ({}));
+  flash({
+    'watch-only': `Control from the browser is off. Switch it on in Terminate on ${state.host}.`,
+    'no-server': `Nothing is running on ${state.host} yet. Open Terminate there first.`,
+    'no-session': 'That session has already ended.',
+  }[error] || 'That did not work.');
+  refresh();
+  return null;
+}
+
+function flash(text) {
+  $('flash').textContent = text;
+  $('flash').hidden = false;
+  clearTimeout(flash.timer);
+  flash.timer = setTimeout(() => { $('flash').hidden = true; }, 5000);
 }
 
 function render() {
   const { sessions } = state;
-  document.title = current && sessionById(current) ? `${sessionById(current).text} — Terminate` : 'Terminate';
+  const tabs = openTabs();
+  const picture = JSON.stringify([state, current, tabs.map(keyOf), [...closed], confirming]);
+  if (picture === drawn) return;
+  drawn = picture;
 
-  $('mode').textContent = state.typing ? 'Typing on' : 'View only';
+  const shown = current && sessionById(current);
+  document.title = shown ? `${shown.text} — Terminate` : 'Terminate';
+  $('mode').textContent = state.typing ? 'Control on' : 'View only';
   $('mode').classList.toggle('typing', state.typing);
   $('home-button').classList.toggle('active', !current);
+  $('new').hidden = !state.typing;
+  if (shown) $('about').textContent = shown.about;
 
-  $('tabs').replaceChildren(...sessions.map((s) => {
-    const pill = el('button', 'pill' + (s.id === current ? ' active' : ''), s.text);
-    pill.type = 'button';
-    pill.style.setProperty('--c', colour(s));
-    pill.title = s.about;
-    pill.onclick = () => go(s.id);
-    return pill;
-  }));
+  if (!dragging) $('tabs').replaceChildren(...tabs.map(pill));
 
   const count = (kind) => sessions.filter((s) => s.kind === kind).length;
-  $('summary').textContent = `${state.host} · ${sessions.length} session${sessions.length === 1 ? '' : 's'}`;
+  const hiddenCount = sessions.filter(isClosed).length;
+  $('summary').textContent = `${state.host} · ${sessions.length} session${sessions.length === 1 ? '' : 's'}`
+    + (hiddenCount ? ` · ${hiddenCount} closed here` : '');
   $('stats').replaceChildren(...[
     [sessions.length, 'Sessions'], [count('working'), 'Working'], [count('idle'), 'Idle'], [count('shell'), 'Shells'],
   ].map(([n, label]) => {
@@ -68,30 +133,147 @@ function render() {
     stat.append(el('b', '', String(n)), el('span', '', label));
     return stat;
   }));
-
-  $('sessions').replaceChildren(...(sessions.length ? sessions.map((s) => {
-    const row = el('button', `session ${s.kind}`);
-    row.type = 'button';
-    row.style.setProperty('--c', colour(s));
-    const words = el('span', 'words');
-    words.append(el('span', 'name', s.text), el('span', 'about', s.about));
-    row.append(el('span', 'dot'), words, el('span', 'chevron', '›'));
-    row.onclick = () => go(s.id);
-    return row;
-  }) : [el('div', 'empty', 'No sessions are running.')]));
+  $('sessions').replaceChildren(...(sessions.length ? sessions.map(row)
+    : [el('div', 'empty', loaded ? 'No sessions are running.' : 'Loading…')]));
 
   $('footnote').textContent = state.typing
-    ? `This is ${state.device}. Typing is on: what you type here goes into the session.`
-    : `This is ${state.device}. View only: to type from here, switch on “Typing from the browser” in Terminate on ${state.host}.`;
+    ? `This is ${state.device}. Control is on: you can type, open terminals and end sessions from here.`
+    : `This is ${state.device}. View only: to do more from here, switch on “Control from the browser” in Terminate on ${state.host}.`;
+}
 
-  const shown = current && sessionById(current);
-  if (shown) $('about').textContent = shown.about;
+// One pill in the strip: click opens, × closes it in this browser, drag moves it.
+function pill(session) {
+  const node = el('div', 'pill' + (session.id === current ? ' active' : ''));
+  node.style.setProperty('--c', colour(session));
+  node.dataset.key = keyOf(session);
+  node.title = session.about;
+  const open = el('button', 'open', session.text);
+  const close = el('button', 'close', '×');
+  close.title = 'Close this tab here. The session keeps running.';
+  close.setAttribute('aria-label', `Close ${session.text}`);
+  node.append(open, close);
+  node.addEventListener('click', (event) => {
+    if (node.dataset.dragged) return; // the click that ends a drag
+    if (event.target === close) closeTab(session);
+    else go(session.id);
+  });
+  node.addEventListener('pointerdown', (event) => startDrag(event, node));
+  return node;
+}
+
+function closeTab(session) {
+  closed.add(keyOf(session));
+  saveArrangement();
+  if (current === session.id) go(null);
+  render();
+}
+
+// One session on Home: open it, or (with control on) end it after a second, explicit press.
+function row(session) {
+  const node = el('div', `session ${session.kind}`);
+  node.style.setProperty('--c', colour(session));
+  if (confirming === session.id) {
+    const words = el('span', 'words');
+    words.append(el('span', 'name', `End “${session.text}”?`),
+      el('span', 'about', 'This stops whatever is running in it. It cannot be undone.'));
+    const cancel = el('button', 'quiet', 'Cancel');
+    cancel.onclick = () => { confirming = null; render(); };
+    const end = el('button', 'danger', 'End session');
+    end.onclick = async () => {
+      confirming = null;
+      if (await change('/api/sessions/end', { id: session.id })) {
+        if (current === session.id) go(null);
+        await refresh();
+      }
+      render();
+    };
+    node.append(el('span', 'dot'), words, cancel, end);
+    return node;
+  }
+  const open = el('button', 'open');
+  const words = el('span', 'words');
+  words.append(el('span', 'name', session.text), el('span', 'about', session.about));
+  open.append(el('span', 'dot'), words);
+  if (isClosed(session)) open.append(el('span', 'tag', 'closed here'));
+  open.append(el('span', 'chevron', '›'));
+  open.onclick = () => go(session.id);
+  node.append(open);
+  if (state.typing) {
+    const end = el('button', 'end', 'End');
+    end.title = 'End this session';
+    end.onclick = () => { confirming = session.id; render(); };
+    node.append(end);
+  }
+  return node;
+}
+
+// Dragging a pill. A mouse drags at once; a finger holds first, so a swipe still scrolls the strip.
+function startDrag(event, node) {
+  if (event.button !== 0 || event.target.classList.contains('close')) return;
+  const strip = $('tabs');
+  const startX = event.clientX;
+  const touch = event.pointerType !== 'mouse';
+  let active = false;
+  let hold = null;
+
+  const begin = () => {
+    active = dragging = true;
+    node.classList.add('dragging');
+    node.dataset.dragged = '1';
+    try { node.setPointerCapture(event.pointerId); } catch { /* the pointer is already gone */ }
+  };
+  const move = (ev) => {
+    if (!active) {
+      const moved = Math.abs(ev.clientX - startX);
+      if (!touch && moved > 6) begin();
+      else if (touch && moved > 8) clearTimeout(hold); // a swipe, not a hold
+      if (!active) return;
+    }
+    ev.preventDefault();
+    for (const other of strip.children) {
+      if (other === node) continue;
+      const box = other.getBoundingClientRect();
+      const middle = box.left + box.width / 2;
+      const before = node.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING;
+      if (before && ev.clientX > middle) other.after(node);       // moved right past its neighbour
+      else if (!before && ev.clientX < middle) other.before(node); // moved left past it
+    }
+  };
+  const end = () => {
+    clearTimeout(hold);
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', end);
+    window.removeEventListener('pointercancel', end);
+    node.removeEventListener('touchmove', still);
+    if (!active) return;
+    node.classList.remove('dragging');
+    dragging = false;
+    const shown = [...strip.children].map((child) => child.dataset.key);
+    order = [...shown, ...order.filter((k) => !shown.includes(k))];
+    saveArrangement();
+    setTimeout(() => { delete node.dataset.dragged; drawn = ''; render(); }, 0);
+  };
+  const still = (ev) => { if (active) ev.preventDefault(); }; // keep the page from scrolling under a held pill
+
+  if (touch) hold = setTimeout(begin, 350);
+  window.addEventListener('pointermove', move, { passive: false });
+  window.addEventListener('pointerup', end);
+  window.addEventListener('pointercancel', end);
+  node.addEventListener('touchmove', still, { passive: false });
 }
 
 // Moving between Home and a session. The address carries the session, so Back and reload work.
 
 function go(id) {
+  if (id) {
+    const session = sessionById(id);
+    if (session && isClosed(session)) { // opening it brings its tab back
+      closed.delete(keyOf(session));
+      saveArrangement();
+    }
+  }
   location.hash = id ? `#${encodeURIComponent(id)}` : '';
+  if ((id || null) === current) render();
 }
 
 function route() {
@@ -99,6 +281,12 @@ function route() {
   if (id === current) return;
   disconnect();
   current = id;
+  confirming = null;
+  const session = id && sessionById(id);
+  if (session && isClosed(session)) { // reached by its address: bring its tab back
+    closed.delete(keyOf(session));
+    saveArrangement();
+  }
   $('home').hidden = Boolean(id);
   $('terminal').hidden = !id;
   note('');
@@ -113,7 +301,7 @@ function ensureTerminal() {
   term = new Terminal({
     fontFamily: FONT,
     fontSize: 13,
-    scrollback: 0, // tmux keeps the history
+    scrollback: 0, // tmux keeps the history; with control on, the wheel scrolls it there
     cursorBlink: false,
     theme: { background: '#1b1b1f', foreground: '#d7d7de' },
   });
@@ -144,7 +332,8 @@ function disconnect() {
 
 function connect(id) {
   ensureTerminal();
-  const ws = new WebSocket(`ws://${location.host}/ws?session=${encodeURIComponent(id)}`);
+  const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+  const ws = new WebSocket(`${scheme}://${location.host}/ws?session=${encodeURIComponent(id)}`);
   ws.binaryType = 'arraybuffer';
   socket = ws;
   let ended = false;
@@ -157,7 +346,7 @@ function connect(id) {
       term.reset(); // tmux draws the whole screen for a new client
       typing = message.typing;
       term.options.disableStdin = !typing;
-      $('keys').hidden = !typing;
+      $('keys').hidden = !(typing && matchMedia('(pointer: coarse)').matches); // a keyboard has these keys
       size = { cols: message.cols, rows: message.rows };
       layout();
       if (typing) term.focus();
@@ -168,6 +357,7 @@ function connect(id) {
       ended = true;
       note('This session has ended.');
       refresh();
+      setTimeout(() => { if (current === id) go(null); }, 1500);
     }
     // 'again': the rules changed. The server closes the line and we reconnect below.
   };
@@ -179,33 +369,42 @@ function connect(id) {
   };
 }
 
-// Watching: the terminal is exactly the window's size, and the text shrinks until it fits the
-// screen's width (or A− / A+ picks a size and the screen scrolls).
-// Typing: the terminal fills the screen and tmux follows, like any other client.
+// Control on: the terminal fills the screen and tmux follows, like any other client.
+// Watching: the terminal is exactly the window's size, drawn at a normal text size and then scaled as
+// a whole so the entire window fits the screen. Nothing scrolls, unless A− / A+ picked a text size.
+const BASE_FONT = 13;
+let scale = 1;
+
 function layout() {
   if (!term || !size) return;
   const screen = $('screen');
-  const fitted = fontChoice === null;
-  $('fit').classList.toggle('on', fitted);
+  const box = term.element;
+  $('fit').classList.toggle('on', fontChoice === null);
+  box.style.transform = '';
+  scale = 1;
   if (typing) {
-    term.options.fontSize = fontChoice || 13;
+    screen.classList.remove('scroll');
+    term.options.fontSize = fontChoice || BASE_FONT;
     fitAddon.fit();
     send({ type: 'resize', cols: term.cols, rows: term.rows }); // also when fit() changed nothing
     return;
   }
   term.resize(size.cols, size.rows);
-  term.options.fontSize = fitted ? fitSize(screen.clientWidth - 8, size.cols) : fontChoice;
-}
-
-function fitSize(width, cols) {
-  const canvas = fitSize.canvas || (fitSize.canvas = document.createElement('canvas').getContext('2d'));
-  canvas.font = `100px ${FONT}`;
-  const perChar = canvas.measureText('M'.repeat(20)).width / 2000; // width of one cell per pixel of font size
-  return Math.max(6, Math.min(15, Math.floor(width / (cols * perChar * 1.01))));
+  screen.classList.toggle('scroll', fontChoice !== null);
+  term.options.fontSize = fontChoice || BASE_FONT;
+  if (fontChoice !== null) return;
+  const drawn = box.querySelector('.xterm-screen');
+  if (drawn && drawn.offsetWidth && drawn.offsetHeight) {
+    scale = Math.min(screen.clientWidth / drawn.offsetWidth, screen.clientHeight / drawn.offsetHeight, 1.3);
+    box.style.transformOrigin = '0 0';
+    box.style.transform = `scale(${scale})`;
+  }
 }
 
 function step(delta) {
-  fontChoice = Math.max(6, Math.min(24, (term ? term.options.fontSize : 13) + delta));
+  // Start from the size the text appears at now, scaled or not.
+  const showing = Math.round((term ? term.options.fontSize : BASE_FONT) * scale);
+  fontChoice = Math.max(6, Math.min(24, showing + delta));
   layout();
 }
 
@@ -213,6 +412,13 @@ $('smaller').onclick = () => step(-1);
 $('larger').onclick = () => step(1);
 $('fit').onclick = () => { fontChoice = null; layout(); };
 $('home-button').onclick = () => go(null);
+$('new').onclick = async () => {
+  const made = await change('/api/sessions');
+  if (made) {
+    await refresh();
+    go(made.id);
+  }
+};
 $('keys').addEventListener('click', (event) => {
   const key = event.target.closest('button');
   if (key) {

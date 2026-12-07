@@ -42,20 +42,48 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .pill {
   --c: var(--muted);
   flex: none;
-  max-width: 15rem;
-  padding: 6px 14px;
+  display: flex;
+  align-items: center;
+  max-width: 17rem;
   border-radius: 999px;
   background: color-mix(in srgb, var(--c) 16%, transparent);
   color: var(--c);
   font-weight: 500;
   font-size: 14px;
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 .pill:hover { background: color-mix(in srgb, var(--c) 30%, transparent); }
 .pill.active { background: var(--c); color: var(--ink); }
-.pill.home { --c: var(--text); }
+.pill.dragging { opacity: 0.75; cursor: grabbing; box-shadow: 0 0 0 2px var(--c); }
+.pill .open { padding: 6px 4px 6px 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: inherit; }
+.pill .close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-right: 5px;
+  border-radius: 50%;
+  line-height: 1;
+  font-size: 15px;
+  opacity: 0.7;
+}
+.pill .close:hover { opacity: 1; background: color-mix(in srgb, currentColor 22%, transparent); }
+button.pill.home { --c: var(--text); padding: 6px 14px; }
+
+.round {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+}
+.round:hover { background: var(--hover); color: var(--text); }
+
+#flash { margin: 0; padding: 9px 14px; background: var(--card); color: var(--amber); font-size: 14px; }
 
 .badge {
   flex: none;
@@ -81,25 +109,40 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 .stat span { color: var(--muted); font-size: 13px; }
 
 .session {
+  --c: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 0;
+  border-top: 1px solid var(--line);
+}
+.session .open {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 12px;
-  width: 100%;
   padding: 12px;
   border-radius: 11px;
-  border-top: 1px solid var(--line);
-  border-top-left-radius: 0;
-  border-top-right-radius: 0;
   text-align: left;
 }
-.session:hover { background: var(--hover); border-radius: 11px; border-top-color: transparent; }
-.session:hover + .session { border-top-color: transparent; }
+.session .open:hover { background: var(--hover); }
+.session > .dot { margin-left: 12px; }
+.session > .words { padding: 12px 4px; }
 .dot { flex: none; width: 11px; height: 11px; border-radius: 50%; background: var(--c, var(--muted)); }
 .session.working .dot { box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 28%, transparent); }
 .session .name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session .about { display: block; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session .words { flex: 1; min-width: 0; }
 .session .chevron { color: var(--muted); }
+.tag { flex: none; padding: 2px 9px; border-radius: 999px; background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--muted); font-size: 12px; }
+.session .end, .quiet, .danger { flex: none; padding: 6px 13px; border-radius: 999px; font-size: 13px; }
+.session .end { color: var(--muted); }
+.session .end:hover { background: color-mix(in srgb, #f7768e 18%, transparent); color: #f7768e; }
+.quiet { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.quiet:hover { background: color-mix(in srgb, var(--text) 17%, transparent); }
+.danger { background: #f7768e; color: var(--ink); font-weight: 600; }
+.danger:hover { background: #ff8fa3; }
 .empty { padding: 14px 12px; color: var(--muted); border-top: 1px solid var(--line); }
 #footnote { margin: 14px 4px 0; color: var(--muted); font-size: 13px; }
 
@@ -118,8 +161,11 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 }
 #toolbar button:hover, #keys button:hover { background: var(--hover); }
 #toolbar button.on { background: var(--text); color: var(--ink); }
-#screen { flex: 1; min-height: 0; overflow: auto; padding: 0 4px; -webkit-overflow-scrolling: touch; }
-#screen .xterm { display: inline-block; }
+/* No padding here: the terminal is fitted to this box's own width and height. */
+#screen { flex: 1; min-height: 0; margin: 0 6px; overflow: hidden; }
+#screen.scroll { overflow: auto; -webkit-overflow-scrolling: touch; }
+#screen .xterm { display: inline-block; vertical-align: top; }
+#screen .xterm-viewport { overflow: hidden !important; } /* tmux keeps the history; nothing to scroll here */
 #notice { margin: 0; padding: 10px 14px; background: var(--card); color: var(--amber); font-size: 14px; }
 #keys {
   display: flex;
