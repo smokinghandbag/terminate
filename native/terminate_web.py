@@ -9,12 +9,14 @@ Who gets in, checked on every request:
   the browser of an allowed device.
 - Browsers watch. They can type, open terminals and end sessions only while "Control from the
   browser" is on.
-- Nothing is served through a reverse proxy, which would hide who is calling: see via_proxy().
+- A reverse proxy hides who is calling, so nothing is served through one unless it proves itself with
+  a shared key and passes the caller's address as it saw it on the wire: see vouched().
 
 Standard library only."""
 import base64
 import fcntl
 import hashlib
+import hmac
 import html
 import ipaddress
 import json
@@ -100,21 +102,38 @@ def allowed_hosts(net, port, names=()):
 
 def via_proxy(host, names):
     """The name a request came in under when it reached us through a reverse proxy: one of our names
-    without our port (a proxy listens on 80 or 443), else None.
-
-    A proxy hides who is calling: every request arrives from the proxy itself, and the address it
-    reports in a header can be forged by anything the proxy trusts. So nothing is served that way.
-    The browser is sent to the direct address, where Tailscale says exactly which device it is."""
+    without our port (a proxy listens on 80 or 443), else None."""
     bare = host.lower()
     for suffix in (':443', ':80'):
         bare = bare.removesuffix(suffix)
     return bare if bare in [n.lower() for n in names] else None
 
 
-def access(ip, who, net, devices):
+def vouched(headers, key):
+    """The caller's address according to a reverse proxy we trust, or None.
+
+    A proxy hides who is calling: every request arrives from the proxy itself. The usual headers for
+    the caller's address (X-Real-IP, X-Forwarded-For) will not do, because a proxy fills them from
+    whatever the networks it trusts tell it. So the proxy must be set up to send two headers of ours:
+    X-Terminate-Key, the shared key that proves it is our proxy, and X-Terminate-Peer, the address of
+    the connection as the proxy itself saw it (nginx: $realip_remote_addr). Tailscale then says which
+    device that address is. Without the key the request is not served: see gate()."""
+    sent = headers.get('X-Terminate-Key', '')
+    if not key or not sent or not hmac.compare_digest(sent.encode(), key.encode()):
+        return None
+    return headers.get('X-Terminate-Peer', '').strip()
+
+
+def is_local(ip, net):
+    return ipaddress.ip_address(ip).is_loopback or bool(net and ip in net['ips'])
+
+
+def access(ip, who, net, devices, direct=True):
     """Decide one request. Returns 'ok', or why not: 'outside' (not a tailnet device), 'server' (a
-    tagged machine), 'other-person', 'not-allowed' (the owner's device, not switched on)."""
-    if ipaddress.ip_address(ip).is_loopback or (net and ip in net['ips']):
+    tagged machine), 'other-person', 'not-allowed' (the owner's device, not switched on).
+    direct is False for a request a proxy vouched for: that is never "this computer", whatever
+    address the proxy reports, since a tunnel or another proxy on this machine would look the same."""
+    if direct and is_local(ip, net):
         return 'ok'  # this computer
     if not net or not who:
         return 'outside'
@@ -323,7 +342,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('Content-Security-Policy',
                          "default-src 'self'; style-src 'self' 'unsafe-inline'; "
-                         f"connect-src 'self' ws://{self.headers.get('Host', '')}; frame-ancestors 'none'")
+                         f"connect-src 'self' ws://{self.headers.get('Host', '')} wss://{self.headers.get('Host', '')}; "
+                         "frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -333,31 +353,54 @@ class Handler(BaseHTTPRequestHandler):
         net = tailnet()
         port = self.server.server_address[1]
         host = self.headers.get('Host', '').lower()
-        names = config.load()['remote']['names']
-        if host not in allowed_hosts(net, port, names):
-            name = via_proxy(host, names)
-            if name and self.command == 'GET' and self.path.startswith('/'):
-                self.send_response(302)
-                self.send_header('Location', f'http://{name}:{port}{self.path}')
-                self.send_header('Content-Length', '0')
-                self.send_header('Cache-Control', 'no-store')
-                self.end_headers()
-            else:
+        remote = config.load()['remote']
+        names = remote['names']
+        peer = vouched(self.headers, remote['proxy_key'])
+        direct = peer is None
+        if direct:
+            if host not in allowed_hosts(net, port, names):
+                name = via_proxy(host, names)
+                if name and self.command == 'GET' and self.path.startswith('/'):
+                    # Through a proxy that does not vouch for its callers: serve nothing, and send
+                    # the browser to the direct address, where Tailscale says who it is.
+                    self.send_response(302)
+                    self.send_header('Location', f'http://{name}:{port}{self.path}')
+                    self.send_header('Content-Length', '0')
+                    self.send_header('Cache-Control', 'no-store')
+                    self.end_headers()
+                else:
+                    self.reply(421, 'This is not an address Terminate answers to.')
+                return None
+            ip = self.client_address[0]
+            self.origins = {f'http://{host}'}
+        else:
+            if not via_proxy(host, names):
                 self.reply(421, 'This is not an address Terminate answers to.')
-            return None
-        ip = self.client_address[0]
-        local = ipaddress.ip_address(ip).is_loopback or bool(net and ip in net['ips'])
+                return None
+            try:
+                ip = str(ipaddress.ip_address(peer))
+            except ValueError:
+                log(f'refused: the proxy vouched for {peer!r}, which is not an address')
+                self.reply(403, json.dumps({'error': 'outside'}), 'application/json')
+                return None
+            self.origins = {f'https://{host}', f'http://{host}'}
+        local = direct and is_local(ip, net)
         who = None if local else whois(ip)
 
         def allowed(devices):
-            return access(ip, who, net, devices) == 'ok'
+            return access(ip, who, net, devices, direct) == 'ok'
 
-        verdict = access(ip, who, net, config.load()['remote']['devices'])
+        verdict = access(ip, who, net, remote['devices'], direct)
         if verdict == 'ok':
             return ('this computer' if local else who['name']), allowed
         log(f'refused {ip} ({who["name"] if who else "unknown"}): {verdict}')
         if not page:
             self.reply(403, json.dumps({'error': verdict}), 'application/json')
+        elif not direct and is_local(ip, net):
+            self.reply(403, REFUSED.format(
+                title='On this computer, open Terminate itself',
+                text=f'This address is for your other devices. Here, use the Terminate app, or '
+                     f'<b>http://127.0.0.1:{port}</b>.'), 'text/html; charset=utf-8')
         elif verdict == 'not-allowed':
             host = html.escape(socket.gethostname())
             self.reply(403, REFUSED.format(
@@ -394,7 +437,7 @@ class Handler(BaseHTTPRequestHandler):
         if not gate:
             return
         device, _allowed = gate
-        if self.headers.get('Origin', '') != f"http://{self.headers.get('Host', '')}":
+        if self.headers.get('Origin', '') not in self.origins:
             log(f'refused {self.client_address[0]}: change sent from {self.headers.get("Origin", "nowhere")!r}')
             return self.reply(403, json.dumps({'error': 'another-site'}), 'application/json')
         if not config.load()['remote']['typing']:
@@ -443,7 +486,7 @@ class Handler(BaseHTTPRequestHandler):
         if headers.get('Upgrade', '').lower() != 'websocket' or not key:
             return self.reply(400, 'A WebSocket is expected here.')
         # A browser always says which page opened the socket. It has to be ours.
-        if headers.get('Origin', '') != f"http://{headers.get('Host', '')}":
+        if headers.get('Origin', '') not in self.origins:
             log(f'refused {self.client_address[0]}: socket opened from {headers.get("Origin", "nowhere")!r}')
             return self.reply(403, 'Opened from another site.')
         if not re.fullmatch(r'\$\d+', sid) or sid not in [s['id'] for s in Tmux(SOCKET).sessions()]:

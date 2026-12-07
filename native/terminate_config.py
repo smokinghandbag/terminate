@@ -18,6 +18,7 @@ DEFAULTS = {
         'typing': False,  # off: browsers can only watch. On: they type, open terminals, end sessions
         'devices': {},    # Tailscale node id -> name, for the devices allowed to connect
         'names': [],      # other DNS names that point at this machine's Tailscale address
+        'proxy_key': '',  # shared with a reverse proxy in front of those names; empty: no proxy is trusted
     },
 }
 

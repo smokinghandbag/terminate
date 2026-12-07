@@ -102,12 +102,14 @@ class FramingTest(unittest.TestCase):
 class Browser:
     """Just enough of a browser's WebSocket to talk to the server."""
 
-    def __init__(self, port, sid, origin=None):
+    def __init__(self, port, sid, origin=None, host=None, headers=None):
         self.sock = socket.create_connection(('127.0.0.1', port), timeout=5)
         key = base64.b64encode(os.urandom(16)).decode()
-        self.sock.sendall((f'GET /ws?session=%24{sid[1:]} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n'
+        host = host or f'127.0.0.1:{port}'
+        extra = ''.join(f'{k}: {v}\r\n' for k, v in (headers or {}).items())
+        self.sock.sendall((f'GET /ws?session=%24{sid[1:]} HTTP/1.1\r\nHost: {host}\r\n'
                            f'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n'
-                           f'Sec-WebSocket-Version: 13\r\nOrigin: {origin or f"http://127.0.0.1:{port}"}\r\n\r\n').encode())
+                           f'Sec-WebSocket-Version: 13\r\nOrigin: {origin or f"http://{host}"}\r\n{extra}\r\n').encode())
         head = b''
         while b'\r\n\r\n' not in head:
             head += self.sock.recv(1)
@@ -173,19 +175,20 @@ class ServerTest(unittest.TestCase):
         except Exception:
             pass
 
-    def get(self, path, host=None):
+    def get(self, path, host=None, headers=None):
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
-        conn.request('GET', path, headers={'Host': host or f'127.0.0.1:{self.port}'})
+        conn.request('GET', path, headers={'Host': host or f'127.0.0.1:{self.port}', **(headers or {})})
         response = conn.getresponse()
         body = response.read()
         conn.close()
         return response.status, body, response
 
-    def post(self, path, body=None, origin=None, host=None):
+    def post(self, path, body=None, origin=None, host=None, headers=None):
         host = host or f'127.0.0.1:{self.port}'
         conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
         conn.request('POST', path, body=json.dumps(body or {}),
-                     headers={'Host': host, 'Origin': origin or f'http://{host}', 'Content-Type': 'application/json'})
+                     headers={'Host': host, 'Origin': origin or f'http://{host}', 'Content-Type': 'application/json',
+                              **(headers or {})})
         response = conn.getresponse()
         text = response.read()
         conn.close()
@@ -327,7 +330,86 @@ class ServerTest(unittest.TestCase):
         raw('kill-session', '-t', sid)
 
 
+    def test_9_a_proxy_is_believed_only_with_the_key_and_only_about_tailnet_devices(self):
+        KEY, NAME = 'k' * 40, 'term.example.test'
+        settings = config.load()
+        settings['remote'].update(names=[NAME], proxy_key=KEY, devices={'nMINE': 'my-laptop'}, typing=False)
+        config.save(settings)
+        known = {'100.64.0.9': MINE, '100.64.0.7': {**MINE, 'id': 'nOTHER', 'name': 'not-switched-on'},
+                 '100.64.0.5': {**MINE, 'id': 'nSRV', 'name': 'a-server', 'tagged': True}}
+        real_tailnet, real_whois = web.tailnet, web.whois
+        web.tailnet, web.whois = (lambda: NET), known.get
+        self.addCleanup(setattr, web, 'tailnet', real_tailnet)
+        self.addCleanup(setattr, web, 'whois', real_whois)
+
+        def via(peer, key=KEY, **more):
+            return {'X-Terminate-Key': key, 'X-Terminate-Peer': peer, **more}
+
+        # The allowed device, as the proxy saw it on the wire.
+        status, body, _ = self.get('/api/state', host=NAME, headers=via('100.64.0.9'))
+        self.assertEqual((status, json.loads(body)['device']), (200, 'my-laptop'))
+        self.assertEqual(self.get('/', host=NAME, headers=via('100.64.0.9'))[0], 200)
+        # Everyone else the proxy can see is refused, whatever the usual headers claim.
+        claims = {'X-Real-IP': '100.64.0.9', 'X-Forwarded-For': '100.64.0.9'}
+        for peer in ('192.168.1.20', '172.17.0.1', '100.64.0.7', '100.64.0.5', '100.64.0.250', 'nonsense', ''):
+            self.assertEqual(self.get('/api/state', host=NAME, headers=via(peer, **claims))[0], 403, peer)
+        # Through a proxy nothing counts as "this computer": a tunnel on this machine would look the same.
+        for peer in ('127.0.0.1', '::1', '100.64.0.1'):
+            self.assertEqual(self.get('/api/state', host=NAME, headers=via(peer))[0], 403, peer)
+        # Without the right key the proxy is not believed: nothing is served, only the redirect.
+        for key in ('', 'wrong', KEY[:-1], KEY + 'x'):
+            status, body, response = self.get('/api/state', host=NAME, headers=via('100.64.0.9', key=key))
+            self.assertEqual((status, body), (302, b''), key)
+        # The key is no pass for other names or for the direct address.
+        self.assertEqual(self.get('/', host='other.example.test', headers=via('100.64.0.9'))[0], 421)
+        self.assertEqual(self.get('/', host=f'{NAME}:{self.port}', headers=via('100.64.0.9'))[0], 421)
+
+        # Sockets and changes work through it, from our own page only.
+        browser = Browser(self.port, self.sid, host=NAME, origin=f'https://{NAME}', headers=via('100.64.0.9'))
+        self.assertEqual(browser.status, 101)
+        self.assertTrue(browser.read(browser.got('hello')))
+        evil = Browser(self.port, self.sid, host=NAME, origin='https://evil.example', headers=via('100.64.0.9'))
+        self.assertEqual(evil.status, 403)
+        evil.close()
+        stranger = Browser(self.port, self.sid, host=NAME, origin=f'https://{NAME}', headers=via('192.168.1.20'))
+        self.assertEqual(stranger.status, 403)
+        stranger.close()
+        self.assertEqual(self.post('/api/sessions', host=NAME, origin=f'https://{NAME}', headers=via('100.64.0.9')),
+                         (403, {'error': 'watch-only'}))
+        self.typing(True)
+        self.assertTrue(browser.read(browser.got('again')))  # the rules changed under it
+        browser.close()
+        status, made = self.post('/api/sessions', host=NAME, origin=f'https://{NAME}', headers=via('100.64.0.9'))
+        self.assertEqual(status, 200)
+        self.assertEqual(self.post('/api/sessions', host=NAME, origin=f'https://{NAME}', headers=via('192.168.1.20'))[0], 403)
+        self.assertEqual(self.post('/api/sessions/end', {'id': made['id']}, host=NAME, origin=f'https://{NAME}',
+                                   headers=via('100.64.0.9'))[0], 200)
+        # Switching the device off drops its open line.
+        browser = Browser(self.port, self.sid, host=NAME, origin=f'https://{NAME}', headers=via('100.64.0.9'))
+        self.assertTrue(browser.read(browser.got('hello')))
+        settings = config.load()
+        settings['remote']['devices'] = {}
+        config.save(settings)
+        self.assertTrue(browser.read(browser.got('again')))
+        browser.close()
+        self.assertEqual(self.get('/api/state', host=NAME, headers=via('100.64.0.9'))[0], 403)
+        self.typing(False)
+
+
 class ProxyTest(unittest.TestCase):
+    def test_vouching_needs_the_exact_key(self):
+        peer = {'X-Terminate-Peer': ' 100.64.0.9 '}
+        self.assertEqual(web.vouched({**peer, 'X-Terminate-Key': 'secret'}, 'secret'), '100.64.0.9')
+        for sent, key in (('secret', ''), ('', 'secret'), ('', ''), ('Secret', 'secret'), ('secret ', 'secret')):
+            self.assertIsNone(web.vouched({**peer, 'X-Terminate-Key': sent}, key), (sent, key))
+        self.assertIsNone(web.vouched(peer, 'secret'))
+        self.assertEqual(web.vouched({'X-Terminate-Key': 'secret'}, 'secret'), '')  # believed, but about no one
+
+    def test_a_vouched_request_is_never_this_computer(self):
+        self.assertEqual(web.access('127.0.0.1', None, NET, {}, direct=False), 'outside')
+        self.assertEqual(web.access('100.64.0.1', None, NET, {}, direct=False), 'outside')
+        self.assertEqual(web.access('100.64.0.9', MINE, NET, {'nMINE': 'x'}, direct=False), 'ok')
+
     def test_which_requests_came_through_a_proxy(self):
         names = ['Term.Example.test']
         for host in ('term.example.test', 'term.example.test:443', 'term.example.test:80', 'TERM.EXAMPLE.TEST'):

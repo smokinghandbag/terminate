@@ -101,13 +101,46 @@ Point a DNS name at this machine's Tailscale address and list it:
 
 `http://term.example.com:3017` is then answered like the Tailscale name.
 
-Do not put a reverse proxy in front of it. A proxy hides who is calling: every
-request arrives from the proxy, and the address it passes along in a header
+#### Behind a reverse proxy
+
+A proxy hides who is calling: every request arrives from the proxy, and the
+address it passes along in the usual headers (`X-Real-IP`, `X-Forwarded-For`)
 can be forged by anything the proxy trusts (its LAN, other containers, a CDN).
-If a request for one of your names arrives without the port, which is what a
-proxy on 80/443 sends, Terminate serves nothing and redirects the browser to
-the direct address, where Tailscale says exactly which device is asking. So a
-proxy host for the name still works as a shortcut to type.
+So by default nothing is served through one. A request for one of your names
+that arrives without the port, which is what a proxy on 80/443 sends, is only
+redirected to the direct address.
+
+To serve `https://term.example.com` through a proxy and keep the device check,
+the proxy has to do two things, and Terminate has to know its key:
+
+```json
+{ "remote": { "names": ["term.example.com"], "proxy_key": "a long random string" } }
+```
+
+```nginx
+location / {
+    proxy_set_header Host $host;
+    proxy_set_header X-Terminate-Peer $realip_remote_addr;  # the address on the wire, not a header's claim
+    proxy_set_header X-Terminate-Key "the same long random string";
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $http_connection;
+    proxy_http_version 1.1;
+    proxy_read_timeout 3600s;
+    proxy_pass http://100.x.y.z:3017;                       # this machine's Tailscale address
+}
+```
+
+(In Nginx Proxy Manager this goes in the proxy host's Advanced tab; a
+`location /` there replaces its own.) Terminate then asks Tailscale about the
+address the proxy saw. Two things must be true for that to mean anything:
+
+- The proxy sees real tailnet addresses. In a container it will not until
+  Tailscale stops rewriting them: `sudo tailscale set --snat-subnet-routes=false`.
+- Nothing else can read the key. Without the right key the request is treated
+  as above and only redirected.
+
+Through a proxy nothing counts as "this computer", whatever address the proxy
+reports: a tunnel or another proxy on the same machine would look identical.
 
 The server needs nothing beyond Python's standard library; xterm.js is
 vendored in `web/vendor/`.

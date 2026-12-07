@@ -194,9 +194,14 @@ class Home:
             about = 'On, but Tailscale is not running on this computer, so nothing can connect.'
         else:
             about = 'On. Open this on a device you allowed below:'
-            # The owner's own name for this machine, when there is one, else Tailscale's.
-            name = (settings['remote']['names'] or [net['name']])[0]
-            self.link_text.set_text(f"http://{name}:{settings['remote']['port']}")
+            # The owner's own name for this machine, when there is one, else Tailscale's. Behind a
+            # proxy that vouches for its callers, the name alone is the address.
+            remote = settings['remote']
+            if remote['names'] and remote['proxy_key']:
+                link = f"https://{remote['names'][0]}"
+            else:
+                link = f"http://{(remote['names'] or [net['name']])[0]}:{remote['port']}"
+            self.link_text.set_text(link)
         self.remote_about.set_text(about)
         self.link.set_visible(bool(running and net))
         self.typing.set_active(bool(settings['remote']['typing']))
