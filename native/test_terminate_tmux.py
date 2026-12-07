@@ -17,7 +17,7 @@ def raw(*args):
 
 
 def ids():
-    return [sid for sid, _ in tmux.sessions()]
+    return [s['id'] for s in tmux.sessions()]
 
 
 class TmuxTest(unittest.TestCase):
@@ -56,7 +56,7 @@ class TmuxTest(unittest.TestCase):
         sid = ids()[0]
         raw('send-keys', '-t', sid, 'cd /tmp', 'Enter')
         for _ in range(30):
-            title = tmux.sessions()[0][1]
+            title = tmux.sessions()[0]['title']
             if title.endswith(' — tmp'):
                 break
             time.sleep(0.1)
@@ -67,6 +67,20 @@ class TmuxTest(unittest.TestCase):
         tmux.kill(first)
         tmux.kill(first)  # already gone: no error
         self.assertEqual(ids(), rest)
+
+    def test_6b_labels_and_colours(self):
+        sid = ids()[0]
+        first = lambda: tmux.sessions()[0]
+        self.assertEqual((first()['label'], first()['color']), ('', ''))
+        for text in ('Pulse work', '-x', 'ends with;', 'tab\there? no: ünïcode ✓'):
+            tmux.set_label(sid, text)
+            self.assertEqual(first()['label'], text.replace('\t', ' '))
+        tmux.set_label(sid, '')
+        self.assertEqual(first()['label'], '')
+        tmux.set_color(sid, 3)
+        self.assertEqual(first()['color'], '3')
+        self.assertTrue(first()['pane_pid'].isdigit())
+        self.assertEqual(first()['name'], raw('display-message', '-p', '-t', sid, '#{session_name}'))
 
     def test_7_newest_buffer(self):
         raw('set-buffer', 'hello')

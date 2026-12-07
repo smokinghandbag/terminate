@@ -16,8 +16,18 @@ ENV.setdefault('LANG', 'en_US.UTF-8')
 # their status bar. The tab strip replaces it.
 OPTIONS = {'status': 'off', 'mouse': 'on'}
 
-# One line per session: its id, what its active pane is running, and that pane's folder.
-SESSION_FORMAT = '#{session_id}\t#{pane_current_command}\t#{b:pane_current_path}'
+# A tab's name and colour live on its session as user options: every Terminate window sees them,
+# and nothing else in tmux reads them.
+NAME, COLOR = '@terminate-name', '@terminate-color'
+
+FIELDS = ('id', 'name', 'command', 'folder', 'pane_pid', 'label', 'color')
+SESSION_FORMAT = '\t'.join(f'#{{{f}}}' for f in (
+    'session_id', 'session_name', 'pane_current_command', 'b:pane_current_path', 'pane_pid', NAME, COLOR))
+
+
+def literal(text):
+    """tmux reads an argument ending in ';' as a command separator unless it is escaped."""
+    return text[:-1] + '\\;' if text.endswith(';') else text
 
 
 class Tmux:
@@ -33,16 +43,18 @@ class Tmux:
         return out.stdout.strip()
 
     def sessions(self):
-        """[(id, title)] in creation order. Ids look like "$7" and count up. [] when no server runs."""
+        """Every session in creation order, as dicts of FIELDS plus title ("command — folder").
+        Ids look like "$7" and count up. [] when no server runs."""
         try:
             out = self.run('list-sessions', '-F', SESSION_FORMAT)
         except subprocess.CalledProcessError:
             return []
         result = []
         for line in filter(None, out.split('\n')):
-            sid, command, folder = (line.split('\t') + ['', ''])[:3]
-            result.append((sid, f'{command} — {folder}' if folder else command))
-        return sorted(result, key=lambda s: int(s[0][1:]))
+            s = dict(zip(FIELDS, (line.split('\t') + [''] * len(FIELDS))[:len(FIELDS)]))
+            s['title'] = f"{s['command']} — {s['folder']}" if s['folder'] else s['command']
+            result.append(s)
+        return sorted(result, key=lambda s: int(s['id'][1:]))
 
     def create(self):
         sid = self.run('new-session', '-d', '-P', '-F', '#{session_id}', '-c', os.path.expanduser('~'))
@@ -57,6 +69,18 @@ class Tmux:
             self.run('kill-session', '-t', sid)
         except subprocess.CalledProcessError:
             pass  # already gone; its tab closes when the client exits
+
+    def set_label(self, sid, text):
+        """Name a session's tab; an empty text goes back to the automatic name. Tabs and newlines become
+        spaces (a tab would split the session's line in sessions())."""
+        text = ' '.join(text.split())
+        if text:
+            self.run('set', '-t', sid, NAME, literal(text))
+        else:
+            self.run('set', '-u', '-t', sid, NAME)
+
+    def set_color(self, sid, index):
+        self.run('set', '-t', sid, COLOR, str(index))
 
     def newest_buffer(self):
         """(name, text) of the most recent paste buffer, or None."""

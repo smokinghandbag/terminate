@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Terminate, native: a tabbed tmux terminal on GTK 3 and VTE (the widget gnome-terminal uses)."""
+import glob
+import json
 import os
 import signal
 import sys
@@ -18,14 +20,43 @@ from terminate_tmux import Tmux  # noqa: E402
 SOCKET = os.environ.get('TERMINATE_SOCKET', 'terminate')
 SHARED = SOCKET != 'terminate'
 
-BG, FG, STRIP = '#1b1b1f', '#d7d7de', '#0f0f12'
+BG, FG, STRIP, MUTED, HOVER, INK = '#1b1b1f', '#d7d7de', '#0f0f12', '#8b8b96', '#26262c', '#121216'
+# One colour per tab, kept on its session. A new tab takes the colour fewest open tabs use.
+PALETTE = [('Blue', '#7aa2f7'), ('Green', '#9ece6a'), ('Amber', '#e0af68'), ('Rose', '#f7768e'),
+           ('Violet', '#bb9af7'), ('Sky', '#7dcfff'), ('Orange', '#ff9e64'), ('Teal', '#73daca')]
+
 CSS = f"""
-notebook header {{ background: {STRIP}; border: none; }}
-notebook tab {{ padding: 4px 6px 4px 12px; color: #8b8b96; background: {STRIP}; border: none; }}
-notebook tab:checked {{ color: {FG}; background: {BG}; }}
-notebook tab button {{ min-width: 16px; min-height: 16px; padding: 0; }}
+notebook header, notebook header.top {{
+  background: {STRIP}; border: none; box-shadow: none; padding: 6px 6px; }}
+notebook tabs {{ margin: 0; }}
+notebook tab, notebook tab:checked, notebook tab:hover {{
+  background: none; border: none; box-shadow: none; outline-width: 0; padding: 0 3px; min-height: 0; }}
 notebook > stack {{ background: {BG}; }}
-"""
+
+.pill {{ border-radius: 999px; padding: 4px 4px 4px 13px; font-weight: 500; }}
+.pill button {{
+  color: inherit; background: none; border: none; box-shadow: none; -gtk-icon-shadow: none;
+  min-width: 18px; min-height: 18px; padding: 0; border-radius: 999px; opacity: 0.75; }}
+.pill button:hover {{ background-color: alpha(currentColor, 0.2); opacity: 1; }}
+
+.strip-button {{
+  color: {MUTED}; background: none; border: none; box-shadow: none; -gtk-icon-shadow: none;
+  border-radius: 999px; padding: 4px 9px; min-height: 0; }}
+.strip-button:hover, .strip-button:checked {{ color: {FG}; background-color: {HOVER}; }}
+
+.swatch {{
+  min-width: 22px; min-height: 22px; padding: 0; border-radius: 999px; box-shadow: none;
+  background-image: none; border: 2px solid transparent; }}
+.swatch.chosen {{ border-color: {FG}; }}
+.dot {{ min-width: 10px; min-height: 10px; border-radius: 999px; background-color: {MUTED}; }}
+.session-row {{ border-radius: 8px; padding: 6px 8px; }}
+.hint {{ font-size: smaller; }}
+""" + ''.join(
+    f""".pill.c{i} {{ background-color: alpha({c}, 0.16); color: {c}; }}
+.pill.c{i}.hover {{ background-color: alpha({c}, 0.3); }}
+.pill.c{i}.active {{ background-color: {c}; color: {INK}; }}
+.swatch.c{i}, .swatch.c{i}:hover, .dot.c{i} {{ background-color: {c}; }}
+""" for i, (_name, c) in enumerate(PALETTE))
 
 
 def rgba(spec):
@@ -34,9 +65,42 @@ def rgba(spec):
     return c
 
 
+def classes(widget, *names):
+    ctx = widget.get_style_context()
+    for name in names:
+        ctx.add_class(name)
+    return widget
+
+
+def claude_names():
+    """{pid of a tmux pane: name of the Claude Code session running in it}. Claude Code keeps one file per
+    live process; the session is a child of the pane's shell, or the pane's own process."""
+    names = {}
+    for path in glob.glob(os.path.expanduser('~/.claude/sessions/*.json')):
+        try:
+            with open(path) as f:
+                info = json.load(f)
+            pid = str(info['pid'])
+            with open(f'/proc/{pid}/stat') as f:
+                ppid = f.read().rsplit(')', 1)[1].split()[1]
+        except (OSError, ValueError, KeyError, IndexError):
+            continue  # not running any more, or not a file we understand
+        if info.get('name'):
+            name = info['name'].removeprefix('TMUX: ')
+            names[pid] = names[ppid] = name
+    return names
+
+
+def describe(s, claude):
+    """(what the tab shows, the automatic name underneath)."""
+    auto = claude.get(s['pane_pid']) or s['title']
+    return s['label'] or auto, auto
+
+
 class Tab:
-    def __init__(self, app, sid, title):
-        self.app, self.sid, self.pid = app, sid, None
+    def __init__(self, app, s, claude):
+        self.app, self.sid, self.pid = app, s['id'], None
+        self.color = None
         self.term = Vte.Terminal()
         self.term.set_colors(rgba(FG), rgba(BG), None)
         self.term.set_scrollback_lines(0)  # tmux keeps the history
@@ -44,26 +108,27 @@ class Tab:
         self.term.set_font_scale(app.scale)
         self.term.connect('child-exited', lambda *_: app.remove(self))
 
-        self.label = Gtk.Label(label=title, ellipsize=Pango.EllipsizeMode.END, width_chars=18,
-                               max_width_chars=28, xalign=0)
+        self.label = Gtk.Label(xalign=0)
         close = Gtk.Button.new_from_icon_name('window-close-symbolic', Gtk.IconSize.MENU)
         close.set_relief(Gtk.ReliefStyle.NONE)
-        close.set_tooltip_text('Close tab')
+        close.set_tooltip_text('Close tab (the session keeps running)' if SHARED else 'Close tab')
         close.connect('clicked', lambda *_: app.close(self))
-        box = Gtk.Box(spacing=6)
-        box.pack_start(self.label, True, True, 0)
-        box.pack_start(close, False, False, 0)
-        # Middle-click closes, as in a browser.
+        self.pill = classes(Gtk.Box(spacing=4), 'pill')
+        self.pill.pack_start(self.label, True, True, 0)
+        self.pill.pack_start(close, False, False, 0)
         self.handle = Gtk.EventBox(visible_window=False)
-        self.handle.add(box)
-        self.handle.connect('button-press-event',
-                            lambda _w, e: e.button == 2 and (app.close(self) or True))
+        self.handle.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.LEAVE_NOTIFY_MASK)
+        self.handle.add(self.pill)
+        self.handle.connect('button-press-event', self.press)
+        self.handle.connect('enter-notify-event', lambda *_: self.hover(True))
+        self.handle.connect('leave-notify-event',
+                            lambda _w, e: e.detail != Gdk.NotifyType.INFERIOR and self.hover(False))
         self.handle.show_all()
-        self.set_title(title)
+        self.update(s, claude)
 
         envv = [f'{k}={v}' for k, v in app.tmux.env.items()]
         self.term.spawn_async(Vte.PtyFlags.DEFAULT, os.path.expanduser('~'),
-                              app.tmux.attach_argv(sid), envv, GLib.SpawnFlags.DEFAULT,
+                              app.tmux.attach_argv(self.sid), envv, GLib.SpawnFlags.DEFAULT,
                               None, None, -1, None, self.spawned)
 
     def spawned(self, _term, pid, error, *_):
@@ -72,9 +137,41 @@ class Tab:
         else:
             self.pid = pid
 
-    def set_title(self, title):
-        self.label.set_text(title)
-        self.handle.set_tooltip_text(title)
+    def press(self, _widget, event):
+        double = event.type == getattr(Gdk.EventType, 'DOUBLE_BUTTON_PRESS', Gdk.EventType._2BUTTON_PRESS)
+        if event.button == 2 and event.type == Gdk.EventType.BUTTON_PRESS:
+            self.app.close(self)  # middle-click, as in a browser
+            return True
+        if event.button == 3 or (event.button == 1 and double):
+            self.app.edit(self)
+            return True
+        return False  # a single click selects the tab, as usual
+
+    def hover(self, on):
+        ctx = self.pill.get_style_context()
+        (ctx.add_class if on else ctx.remove_class)('hover')
+
+    def update(self, s, claude):
+        """Name, colour and tooltip from the session's current state."""
+        self.text, self.auto = describe(s, claude)
+        self.custom = s['label']
+        self.label.set_text(self.text if len(self.text) <= 28 else self.text[:27].rstrip() + '…')
+        under = f'{self.auto}\n' if self.custom else ''
+        self.handle.set_tooltip_text(f'{under}tmux session {s["name"]} · double-click to rename')
+        color = s['color']
+        if not (color.isdigit() and int(color) < len(PALETTE)):
+            color = self.app.free_color(self)
+            self.app.tmux.set_color(self.sid, color)
+        self.set_color(int(color))
+
+    def set_color(self, index):
+        if index == self.color:
+            return
+        ctx = self.pill.get_style_context()
+        if self.color is not None:
+            ctx.remove_class(f'c{self.color}')
+        ctx.add_class(f'c{index}')
+        self.color = index
 
     def detach(self):
         """End only this app's tmux client. The session keeps running."""
@@ -90,7 +187,7 @@ class App:
         self.tmux = Tmux(SOCKET)
         self.tabs = []
         self.scale = 1.0
-        self.closed = set()  # shared sessions the user closed here; not re-added by the refresh
+        self.closed = set()  # shared sessions closed here; listed under Sessions, not re-added by refresh
 
         style = Gtk.CssProvider()
         style.load_from_data(CSS.encode())
@@ -111,27 +208,47 @@ class App:
             return
 
         self.book = Gtk.Notebook(scrollable=True, show_border=False)
-        self.book.connect('switch-page', lambda _b, page, _n: GLib.idle_add(page.grab_focus))
-        new = Gtk.Button.new_from_icon_name('list-add-symbolic', Gtk.IconSize.MENU)
-        new.set_relief(Gtk.ReliefStyle.NONE)
-        new.set_tooltip_text('New tab')
-        new.connect('clicked', lambda *_: self.new_tab())
-        new.show()
-        self.book.set_action_widget(new, Gtk.PackType.END)
+        self.book.connect('switch-page', lambda _b, page, _n: self.activate(page))
+        self.book.set_action_widget(self.strip_buttons(), Gtk.PackType.END)
         self.win.add(self.book)
         self.win.show_all()
 
-        sessions = self.tmux.sessions() or [(self.tmux.create(), 'New tab')]
-        for sid, title in sessions:
-            self.add(sid, title)
+        if not self.tmux.sessions():
+            self.tmux.create()
+        claude = claude_names()
+        for s in self.tmux.sessions():
+            self.add(s, claude)
         self.book.set_current_page(0)
+        self.activate(self.book.get_nth_page(0))
         self.buffer = self.tmux.newest_buffer()
+        self.refresh()
         GLib.timeout_add_seconds(1, self.refresh)
+
+    def strip_buttons(self):
+        box = Gtk.Box(spacing=2)
+        # Sessions: every session on the server, open in a tab or not.
+        self.list_button = classes(Gtk.MenuButton(), 'strip-button')
+        self.list_button.set_tooltip_text('All tmux sessions (Ctrl+Shift+S)')
+        inner = Gtk.Box(spacing=6)
+        inner.pack_start(Gtk.Image.new_from_icon_name('view-list-symbolic', Gtk.IconSize.MENU), False, False, 0)
+        self.hidden_label = Gtk.Label()
+        inner.pack_start(self.hidden_label, False, False, 0)
+        self.list_button.add(inner)
+        self.list_pop = Gtk.Popover()
+        self.list_button.set_popover(self.list_pop)
+        self.list_button.connect('toggled', lambda b: b.get_active() and self.fill_sessions())
+        new = classes(Gtk.Button.new_from_icon_name('list-add-symbolic', Gtk.IconSize.MENU), 'strip-button')
+        new.set_tooltip_text('New tab (Ctrl+Shift+T)')
+        new.connect('clicked', lambda *_: self.new_tab())
+        box.pack_start(self.list_button, False, False, 0)
+        box.pack_start(new, False, False, 0)
+        box.show_all()
+        return box
 
     # Tabs
 
-    def add(self, sid, title='New tab'):
-        tab = Tab(self, sid, title)
+    def add(self, s, claude=None):
+        tab = Tab(self, s, claude if claude is not None else claude_names())
         self.tabs.append(tab)
         n = self.book.append_page(tab.term, tab.handle)
         self.book.set_tab_reorderable(tab.term, True)
@@ -139,7 +256,15 @@ class App:
         return n
 
     def new_tab(self):
-        self.book.set_current_page(self.add(self.tmux.create()))
+        sid = self.tmux.create()
+        s = next(s for s in self.tmux.sessions() if s['id'] == sid)
+        self.book.set_current_page(self.add(s))
+
+    def open(self, s):
+        """Bring a session up: its tab if it has one, else a new tab for it."""
+        self.closed.discard(s['id'])
+        tab = next((t for t in self.tabs if t.sid == s['id']), None)
+        self.book.set_current_page(self.book.page_num(tab.term) if tab else self.add(s))
 
     def close(self, tab):
         """Kill the session on the private server; on a shared one only detach. The tab goes when the
@@ -157,22 +282,43 @@ class App:
         self.book.remove_page(self.book.page_num(tab.term))
         if not self.tabs:
             self.quit()
+        else:
+            self.refresh_hidden()
 
-    def current(self):
-        page = self.book.get_nth_page(self.book.get_current_page())
+    def tab_for(self, page):
         return next((t for t in self.tabs if t.term is page), None)
 
+    def current(self):
+        return self.tab_for(self.book.get_nth_page(self.book.get_current_page()))
+
+    def activate(self, page):
+        for t in self.tabs:
+            ctx = t.pill.get_style_context()
+            (ctx.add_class if t.term is page else ctx.remove_class)('active')
+        tab = self.tab_for(page)
+        if tab:
+            self.win.set_title(f'{tab.text} — Terminate')
+            GLib.idle_add(tab.term.grab_focus)
+
+    def free_color(self, tab):
+        used = [t.color for t in self.tabs if t is not tab and t.color is not None]
+        return min(range(len(PALETTE)), key=lambda i: (used.count(i), i))
+
     def refresh(self):
-        """Once a second: tab titles, sessions started elsewhere, and text copied in tmux."""
+        """Once a second: names, sessions started elsewhere, and text copied in tmux."""
         if not self.tabs:
             return False
-        sessions = self.tmux.sessions()
+        claude = claude_names()
         shown = {t.sid: t for t in self.tabs}
-        for sid, title in sessions:
-            if sid in shown:
-                shown[sid].set_title(title)
-            elif SHARED and sid not in self.closed:
-                self.add(sid, title)
+        for s in self.tmux.sessions():
+            if s['id'] in shown:
+                shown[s['id']].update(s, claude)
+            elif SHARED and s['id'] not in self.closed:
+                self.add(s, claude)
+        tab = self.current()
+        if tab:
+            self.win.set_title(f'{tab.text} — Terminate')
+        self.refresh_hidden()
         # tmux copies a mouse drag into a paste buffer; VTE ignores the OSC 52 that would carry it.
         buf = self.tmux.newest_buffer()
         if buf and buf != self.buffer:
@@ -180,9 +326,107 @@ class App:
         self.buffer = buf
         return True
 
+    def refresh_hidden(self):
+        shown = {t.sid for t in self.tabs}
+        hidden = sum(1 for s in self.tmux.sessions() if s['id'] not in shown)
+        self.hidden_label.set_text(f'{hidden} hidden' if hidden else '')
+        self.hidden_label.set_visible(bool(hidden))
+
+    # Popovers
+
+    def edit(self, tab):
+        """Rename a tab and pick its colour. Enter or clicking away saves, Escape cancels."""
+        pop = Gtk.Popover.new(tab.pill)
+        pop.set_position(Gtk.PositionType.BOTTOM)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_border_width(12)
+        entry = Gtk.Entry(width_chars=30)
+        entry.set_text(tab.custom)
+        entry.set_placeholder_text(tab.auto)
+        hint = classes(Gtk.Label(label=f'Empty: “{tab.auto}”', xalign=0, ellipsize=Pango.EllipsizeMode.END,
+                                 max_width_chars=36), 'dim-label', 'hint')
+        swatches = Gtk.Box(spacing=6)
+        buttons = []
+
+        def pick(index):
+            tab.set_color(index)
+            self.tmux.set_color(tab.sid, index)
+            for i, b in enumerate(buttons):
+                ctx = b.get_style_context()
+                (ctx.add_class if i == index else ctx.remove_class)('chosen')
+
+        for i, (name, _c) in enumerate(PALETTE):
+            b = classes(Gtk.Button(), 'swatch', f'c{i}', *(['chosen'] if i == tab.color else []))
+            b.set_tooltip_text(name)
+            b.connect('clicked', lambda _b, i=i: pick(i))
+            buttons.append(b)
+            swatches.pack_start(b, False, False, 0)
+
+        cancelled = []
+        entry.connect('activate', lambda *_: pop.popdown())
+
+        def escape(_widget, event):
+            if event.keyval == Gdk.KEY_Escape:
+                cancelled.append(1)
+            return False  # the popover still closes as usual
+
+        pop.connect('key-press-event', escape)
+
+        def closed(*_):
+            name = ' '.join(entry.get_text().split())
+            if not cancelled and name != tab.custom:
+                self.tmux.set_label(tab.sid, name)
+                self.refresh()
+            tab.term.grab_focus()
+            GLib.idle_add(pop.destroy)
+
+        pop.connect('closed', closed)
+        for w in (classes(Gtk.Label(label='Tab name', xalign=0), 'dim-label'), entry, hint, swatches):
+            box.pack_start(w, False, False, 0)
+        pop.add(box)
+        box.show_all()
+        pop.popup()
+        entry.grab_focus()
+
+    def fill_sessions(self):
+        """The Sessions list: everything running on this tmux server, with open tabs marked."""
+        old = self.list_pop.get_child()
+        if old:
+            old.destroy()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_border_width(6)
+        title = 'your tmux server' if SOCKET == 'default' else f'tmux server “{SOCKET}”'
+        head = classes(Gtk.Label(label=f'Running on {title}', xalign=0), 'dim-label', 'hint')
+        head.set_margin_start(8)
+        head.set_margin_bottom(4)
+        box.pack_start(head, False, False, 0)
+        claude = claude_names()
+        shown = {t.sid for t in self.tabs}
+        for s in self.tmux.sessions():
+            text, auto = describe(s, claude)
+            row = Gtk.Box(spacing=10)
+            dot = classes(Gtk.Box(valign=Gtk.Align.CENTER), 'dot',
+                          *([f'c{s["color"]}'] if s['color'].isdigit() else []))
+            name = Gtk.Label(label=text, xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=34)
+            state = classes(Gtk.Label(label='open' if s['id'] in shown else 'hidden'), 'dim-label', 'hint')
+            num = classes(Gtk.Label(label=s['name']), 'dim-label', 'hint')
+            row.pack_start(dot, False, False, 0)
+            row.pack_start(name, True, True, 0)
+            row.pack_start(state, False, False, 0)
+            row.pack_start(num, False, False, 0)
+            button = classes(Gtk.Button(relief=Gtk.ReliefStyle.NONE), 'session-row')
+            button.add(row)
+            button.set_tooltip_text(f'{auto}\n{s["title"]} · tmux session {s["name"]}')
+            button.connect('clicked', lambda _b, s=s: (self.list_pop.popdown(), self.open(s)))
+            box.pack_start(button, False, False, 0)
+        self.list_pop.add(box)
+        box.show_all()
+
     # Keys: Ctrl+Shift for what plain Ctrl means to the shell.
 
     def key(self, _win, event):
+        if isinstance(self.win.get_focus(), Gtk.Entry):
+            return False  # typing in a popover
         ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
         shift = event.state & Gdk.ModifierType.SHIFT_MASK
         if not ctrl or not getattr(self, 'book', None):
@@ -190,11 +434,12 @@ class App:
         name = (Gdk.keyval_name(Gdk.keyval_to_lower(event.keyval)) or '').lower()
         tab = self.current()
         n = self.book.get_n_pages()
-        actions = {}
         if shift:
             actions = {
                 't': self.new_tab,
                 'w': lambda: tab and self.close(tab),
+                'r': lambda: tab and self.edit(tab),
+                's': lambda: self.list_button.set_active(True),
                 'c': lambda: tab and tab.term.copy_clipboard_format(Vte.Format.TEXT),
                 'v': lambda: tab and tab.term.paste_clipboard(),
                 'q': self.quit,
