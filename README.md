@@ -63,8 +63,21 @@ tmux -L terminate ls            # the sessions behind the tabs
 tmux -L terminate kill-server   # end them all
 ```
 
+### Use your everyday tmux server
+
+To see the sessions you already run in tmux as tabs, start the app with
+`TERMINATE_SOCKET` set to that server's socket name (`default` unless you use `-L`):
+
+```bash
+TERMINATE_SOCKET=default ./Terminate-0.1.0.AppImage
+```
+
+Those sessions are shared with your other terminals, so closing a tab only
+detaches from its session and leaves it running. The app's own settings apply
+only to the sessions it creates.
+
 Your `~/.tmux.conf` still applies. On top of it the app turns the status bar
-off and the mouse on. A tab's title is what its session is running and the
+off and the mouse on for the sessions it creates. A tab's title is what its session is running and the
 folder it is in, refreshed once a second.
 
 | File | Job |

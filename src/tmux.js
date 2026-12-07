@@ -11,7 +11,8 @@ const bin = dirs.map((dir) => path.join(dir, 'tmux')).find((file) => fs.existsSy
 const { TMUX, TMUX_PANE, ...inherited } = process.env;
 const env = { ...inherited, TERM: 'xterm-256color', COLORTERM: 'truecolor', LANG: inherited.LANG || 'en_US.UTF-8' };
 
-// Set on the private server whenever a session is created. The tab strip replaces the status bar.
+// Set on each session the app creates, never globally, so other tmux clients on a shared server keep
+// their status bar. The tab strip replaces it.
 const OPTIONS = { status: 'off', mouse: 'on' };
 
 // One line per session: its id, what its active pane is running, and that pane's folder.
@@ -35,10 +36,11 @@ module.exports = (socket) => {
         .sort((a, b) => a.id.slice(1) - b.id.slice(1)),
       () => [], // no server running yet
     ),
-    create: () => run(
-      'new-session', '-d', '-P', '-F', '#{session_id}', '-c', os.homedir(),
-      ...Object.entries(OPTIONS).flatMap(([name, value]) => [';', 'set', '-g', name, value]),
-    ),
+    create: async () => {
+      const id = await run('new-session', '-d', '-P', '-F', '#{session_id}', '-c', os.homedir());
+      await run(...Object.entries(OPTIONS).flatMap(([name, value]) => ['set', '-t', id, name, value, ';']));
+      return id;
+    },
     kill: (id) => run('kill-session', '-t', id),
     attachArgs: (id) => [...base, 'attach-session', '-t', id],
   };

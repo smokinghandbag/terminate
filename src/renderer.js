@@ -57,10 +57,10 @@ function addTab(id, title = 'New tab') {
   tabs.push(tab);
   setTitle(tab, title);
 
-  // Closing only asks tmux to kill the session. The tab goes when its PTY exits (see removeTab).
+  // Closing only asks the main process to close the session. The tab goes when its PTY exits (see removeTab).
   tabEl.onclick = () => select(tab);
-  tabEl.onauxclick = (event) => { if (event.button === 1) api.kill(id); };
-  closeEl.onclick = (event) => { event.stopPropagation(); api.kill(id); };
+  tabEl.onauxclick = (event) => { if (event.button === 1) api.close(id); };
+  closeEl.onclick = (event) => { event.stopPropagation(); api.close(id); };
 
   term.open(paneEl);
   term.onData((data) => api.write(id, data));
@@ -85,7 +85,7 @@ const step = (delta) => select(tabs[(tabs.indexOf(active) + delta + tabs.length)
 
 const commands = {
   new: async () => addTab(await api.create()),
-  close: () => api.kill(active.id),
+  close: () => api.close(active.id),
   next: () => step(1),
   prev: () => step(-1),
   goto: (index) => { const tab = tabs.at(index); if (tab) select(tab); },
