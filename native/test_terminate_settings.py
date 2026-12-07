@@ -1,6 +1,8 @@
 """Settings and the words on the Home screen. Run: python3 -m unittest -v test_terminate_settings."""
+import json
 import os
 import stat
+import subprocess
 import tempfile
 import unittest
 
@@ -36,6 +38,50 @@ class SettingsTest(unittest.TestCase):
         with open(config.PATH, 'w') as f:
             f.write('{"remote": {"typing": true}}')  # an older file without every key
         self.assertEqual(config.load()['remote'], {**config.DEFAULTS['remote'], 'typing': True})
+
+
+class TailscaleTest(unittest.TestCase):
+    """The real command lines, with tailscale itself stood in for."""
+
+    def run_with(self, stdout, returncode=0):
+        calls = []
+
+        def fake(argv, **_kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, returncode, stdout, '')
+
+        real, config.subprocess.run = config.subprocess.run, fake
+        self.addCleanup(setattr, config.subprocess, 'run', real)
+        return calls
+
+    def test_whois_asks_with_the_flag_before_the_address(self):
+        calls = self.run_with(json.dumps({
+            'Node': {'StableID': 'nABC', 'ComputedName': 'my-laptop', 'Name': 'my-laptop.tail0.ts.net.', 'Tags': None},
+            'UserProfile': {'LoginName': 'me@example.test'}}))
+        self.assertEqual(config.whois('100.64.0.9'),
+                         {'id': 'nABC', 'name': 'my-laptop', 'login': 'me@example.test', 'tagged': False})
+        self.assertEqual(calls, [['tailscale', 'whois', '--json', '100.64.0.9']])
+
+    def test_whois_of_a_stranger_is_nothing(self):
+        self.run_with('peer not found', returncode=1)
+        self.assertIsNone(config.whois('192.168.1.20'))
+        self.run_with('too many arguments, expected at most one peer')  # says so, yet exits 0
+        self.assertIsNone(config.whois('100.64.0.9'))
+
+    def test_tailnet_lists_only_this_persons_untagged_devices(self):
+        peer = lambda i, name, user, tags=None: {'ID': i, 'DNSName': f'{name}.tail0.ts.net.', 'HostName': name,
+                                                 'OS': 'linux', 'Online': True, 'UserID': user, 'Tags': tags}
+        calls = self.run_with(json.dumps({
+            'BackendState': 'Running',
+            'Self': {'TailscaleIPs': ['100.64.0.1', 'fd7a::1'], 'DNSName': 'box.tail0.ts.net.', 'UserID': 1},
+            'User': {'1': {'LoginName': 'me@example.test'}},
+            'Peer': {'a': peer('nA', 'laptop', 1), 'b': peer('nB', 'server', 1, ['tag:prod']),
+                     'c': peer('nC', 'theirs', 2)}}))
+        net = config.tailnet()
+        self.assertEqual(calls, [['tailscale', 'status', '--json']])
+        self.assertEqual((net['ips'], net['name'], net['login']),
+                         (['100.64.0.1', 'fd7a::1'], 'box.tail0.ts.net', 'me@example.test'))
+        self.assertEqual([d['id'] for d in net['devices']], ['nA'])
 
 
 class WordsTest(unittest.TestCase):

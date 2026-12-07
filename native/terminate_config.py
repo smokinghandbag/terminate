@@ -52,9 +52,11 @@ def mtime():
 
 # Tailscale
 
-def _json(*args):
+def _json(command, *args):
+    """`tailscale <command> --json <args>`, parsed. The flag goes before the arguments: after them,
+    tailscale takes it for one more argument and refuses."""
     try:
-        out = subprocess.run(['tailscale', *args, '--json'], capture_output=True, text=True, timeout=5)
+        out = subprocess.run(['tailscale', command, '--json', *args], capture_output=True, text=True, timeout=5)
         return json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
