@@ -1,0 +1,70 @@
+"""Every tmux command the app runs. No GTK imports, so plain Python can test it."""
+import os
+import shutil
+import subprocess
+
+# Apps started from a launcher can get a minimal PATH.
+BIN = shutil.which('tmux') or next(
+    (p for p in ('/usr/local/bin/tmux', '/usr/bin/tmux') if os.path.exists(p)), None)
+
+# TMUX is dropped so that starting the app from inside tmux does not make attach refuse to nest.
+ENV = {k: v for k, v in os.environ.items() if k not in ('TMUX', 'TMUX_PANE')}
+ENV.update(TERM='xterm-256color', COLORTERM='truecolor')
+ENV.setdefault('LANG', 'en_US.UTF-8')
+
+# Set on each session the app creates, never globally, so other tmux clients on a shared server keep
+# their status bar. The tab strip replaces it.
+OPTIONS = {'status': 'off', 'mouse': 'on'}
+
+# One line per session: its id, what its active pane is running, and that pane's folder.
+SESSION_FORMAT = '#{session_id}\t#{pane_current_command}\t#{b:pane_current_path}'
+
+
+class Tmux:
+    def __init__(self, socket):
+        self.socket = socket
+        self.bin = BIN
+        self.env = ENV
+        self.base = ['-u', '-L', socket]
+
+    def run(self, *args):
+        out = subprocess.run([self.bin, *self.base, *args], env=self.env, check=True,
+                             capture_output=True, text=True)
+        return out.stdout.strip()
+
+    def sessions(self):
+        """[(id, title)] in creation order. Ids look like "$7" and count up. [] when no server runs."""
+        try:
+            out = self.run('list-sessions', '-F', SESSION_FORMAT)
+        except subprocess.CalledProcessError:
+            return []
+        result = []
+        for line in filter(None, out.split('\n')):
+            sid, command, folder = (line.split('\t') + ['', ''])[:3]
+            result.append((sid, f'{command} — {folder}' if folder else command))
+        return sorted(result, key=lambda s: int(s[0][1:]))
+
+    def create(self):
+        sid = self.run('new-session', '-d', '-P', '-F', '#{session_id}', '-c', os.path.expanduser('~'))
+        args = []
+        for name, value in OPTIONS.items():
+            args += ['set', '-t', sid, name, value, ';']
+        self.run(*args)
+        return sid
+
+    def kill(self, sid):
+        try:
+            self.run('kill-session', '-t', sid)
+        except subprocess.CalledProcessError:
+            pass  # already gone; its tab closes when the client exits
+
+    def newest_buffer(self):
+        """(name, text) of the most recent paste buffer, or None."""
+        try:
+            name = self.run('list-buffers', '-F', '#{buffer_name}').split('\n')[0]
+            return (name, self.run('show-buffer', '-b', name)) if name else None
+        except subprocess.CalledProcessError:
+            return None
+
+    def attach_argv(self, sid):
+        return [self.bin, *self.base, 'attach-session', '-t', sid]
