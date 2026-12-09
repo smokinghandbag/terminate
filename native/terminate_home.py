@@ -1,4 +1,6 @@
-"""The Home screen: what is running, and the app's few switches."""
+"""The Home screen: how hard the computer is working, what is running, and the app's few switches."""
+import socket
+
 import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
@@ -6,7 +8,9 @@ from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 
 import terminate_claude as claude  # noqa: E402
 import terminate_config as config  # noqa: E402
+import terminate_stats as stats  # noqa: E402
 
+SPARK_HEIGHT = 30  # pixels for 100% of the CPU
 SHORTCUTS = [
     ('New tab', 'Ctrl+Shift+T'), ('Close tab', 'Ctrl+Shift+W'),
     ('Rename or recolour a tab', 'Ctrl+Shift+R'), ('All sessions', 'Ctrl+Shift+S'),
@@ -20,6 +24,13 @@ def classes(widget, *names):
     for name in names:
         ctx.add_class(name)
     return widget
+
+
+def set_level(widget, level):
+    """Colour a meter by how full it is: '' (calm), 'high' or 'full'."""
+    for name in ('high', 'full'):
+        ctx = widget.get_style_context()
+        (ctx.add_class if name == level else ctx.remove_class)(name)
 
 
 def label(text='', *names, **props):
@@ -53,7 +64,10 @@ class Home:
             getattr(body, f'set_margin_{side}')(30)
         for side in ('start', 'end'):
             getattr(body, f'set_margin_{side}')(24)
-        for part in (self.heading(), self.overview(), self.options(), self.shortcuts()):
+        tiles = Gtk.Box(spacing=12)
+        tiles.pack_start(self.computer(), True, True, 0)
+        tiles.pack_start(self.counter(), False, False, 0)
+        for part in (self.heading(), tiles, self.overview(), self.options(), self.shortcuts()):
             body.pack_start(part, False, False, 0)
         self.page.add(body)
         self.page.show_all()
@@ -73,17 +87,84 @@ class Home:
         box.pack_start(new, False, False, 0)
         return box
 
-    def overview(self):
-        card = classes(column(), 'card')
-        self.stats = Gtk.Box(homogeneous=True)
-        self.stats.set_border_width(12)
+    def computer(self):
+        """The computer tile: a line of words, the CPU's last two minutes, and one meter per row."""
+        card = classes(column(12), 'card', 'tile')
+        head = Gtk.Box(spacing=12)
+        words = column(2)
+        words.pack_start(label(socket.gethostname(), 'option-title'), False, False, 0)
+        self.read = label('', 'about')
+        words.pack_start(self.read, False, False, 0)
+        # The CPU's last two minutes, as one thin column per reading: drawn with plain widgets, so it
+        # needs no drawing library and stays sharp at any screen scale.
+        self.spark = classes(Gtk.Box(), 'spark')
+        self.spark.set_size_request(-1, SPARK_HEIGHT)
+        for _ in range(stats.HISTORY):
+            self.spark.pack_start(classes(Gtk.Box(valign=Gtk.Align.END), 'spark-bar'), False, False, 0)
+        classes(self.spark.get_children()[-1], 'now')
+        spark = column(1)
+        spark.pack_start(self.spark, False, False, 0)
+        spark.pack_start(label('CPU · last 2 min', 'caption', xalign=1), False, False, 0)
+        head.pack_start(words, True, True, 0)
+        head.pack_start(spark, False, False, 0)
+        self.meters = Gtk.Grid(column_spacing=10, row_spacing=7)
+        self.meter_rows = {}
+        card.pack_start(head, False, False, 0)
+        card.pack_start(self.meters, False, False, 0)
+        return card
+
+    def measure(self, facts):
+        """The computer tile, from terminate_stats. Its rows are rebuilt only when their names change."""
+        self.read.set_text(facts['summary'])
+        history = facts['history'] or [0]
+        bars = self.spark.get_children()
+        for bar, busy in zip(bars, [0] * (len(bars) - len(history)) + history):  # the newest on the right
+            bar.set_size_request(2, round(busy * SPARK_HEIGHT / 100))
+        set_level(bars[-1], facts['meters'][0]['level'])
+        self.spark.set_tooltip_text(f'CPU over the last 2 minutes: between {min(history)}% and {max(history)}%')
+        # The computer's own meters, then one row per virtual machine under a small heading.
+        rows = facts['meters'] + facts['machines']
+        if [m['name'] for m in rows] != list(self.meter_rows):
+            for child in self.meters.get_children():
+                child.destroy()
+            self.meter_rows = {}
+            for i, m in enumerate(rows):
+                bar = classes(Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER), 'meter')
+                row = (label(m['name'], 'figure-name', ellipsize=Pango.EllipsizeMode.END, max_width_chars=16),
+                       bar, label('', 'figure', xalign=1, width_chars=4), label('', 'about'))
+                at = i + (i >= len(facts['meters']))  # the heading takes a line of its own
+                for column_at, widget in enumerate(row):
+                    self.meters.attach(widget, column_at, at, 1, 1)
+                self.meter_rows[m['name']] = row
+            if facts['machines']:
+                self.meters.attach(label('Virtual machines', 'group'), 0, len(facts['meters']), 4, 1)
+            self.meters.show_all()
+        for m in rows:
+            row = _name, bar, figure, detail = self.meter_rows[m['name']]
+            bar.set_fraction(m['percent'] / 100)
+            set_level(bar, m['level'])
+            figure.set_text(f"{m['percent']}%")
+            detail.set_text(m['detail'])
+            for widget in row:
+                widget.set_tooltip_text(m['more'])
+
+    def counter(self):
+        """The session counter, to the right of the computer."""
+        card = classes(column(), 'card', 'tile')
+        card.set_size_request(230, -1)
+        grid = Gtk.Grid(column_homogeneous=True, row_spacing=14, valign=Gtk.Align.CENTER)
         self.numbers = {}
-        for name in ('Sessions', 'Working', 'Idle', 'Shells'):
+        for i, name in enumerate(('Sessions', 'Working', 'Idle', 'Shells')):
             stat = column(0)
             self.numbers[name] = label('0', 'stat-number')
             stat.pack_start(self.numbers[name], False, False, 0)
             stat.pack_start(label(name, 'about'), False, False, 0)
-            self.stats.pack_start(stat, True, True, 0)
+            grid.attach(stat, i % 2, i // 2, 1, 1)
+        card.pack_start(grid, True, True, 0)
+        return card
+
+    def overview(self):
+        card = classes(column(), 'card')
         self.rows = column(2)
         self.open_hidden = classes(Gtk.Button(), 'quiet')
         self.open_hidden.set_halign(Gtk.Align.START)
@@ -92,7 +173,7 @@ class Home:
         self.open_hidden.set_margin_bottom(6)
         self.open_hidden.set_no_show_all(True)
         self.open_hidden.connect('clicked', lambda *_: self.app.open_all())
-        for part in (self.stats, self.rows, self.open_hidden):
+        for part in (self.rows, self.open_hidden):
             card.pack_start(part, False, False, 0)
         return card
 
@@ -241,7 +322,8 @@ class Home:
         self.update(self.app.tmux.sessions(), claude.sessions())
 
     def update(self, sessions, info):
-        """The overview. Rebuilt only when something in it changed."""
+        """The computer, then the overview. The overview is rebuilt only when something in it changed."""
+        self.measure(self.app.monitor.snapshot())
         shown = {t.sid for t in self.app.tabs}
         facts = [(s['id'], s['name'], s['color'], int(s['clients'] or 0), s['id'] in shown,
                   claude.describe(s, info)[0], *claude.state(s, info)) for s in sessions]

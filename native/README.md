@@ -47,11 +47,22 @@ until the app restarts.
 
 ### Home
 
-The first tab (Ctrl+Shift+H) is Home: how many sessions are running, which
-Claude Code sessions are working or idle, which sessions have no tab, and the
-app's switches (remote view, control from the browser, open at login, text
-size). Each session has an **End** button, which asks first and then closes
-the tmux session for good. Closing the last tab leaves you on Home.
+The first tab (Ctrl+Shift+H) is Home: how hard the computer is working, how
+many sessions are running, which Claude Code sessions are working or idle,
+which sessions have no tab, and the app's switches (remote view, control from
+the browser, open at login, text size). Each session has an **End** button,
+which asks first and then closes the tmux session for good. Closing the last
+tab leaves you on Home.
+
+The computer's tile, left of the session counter, gives a line of words
+("Light work", "Busy", "Flat out"), the CPU's last two minutes, and a meter
+each for CPU, GPU, memory, swap and the system disk. A meter is blue, turns
+amber when it runs high and red when it is nearly full; point at a row for
+more. Running libvirt virtual machines get a row each: how busy their own
+cores are, and how much of this computer's memory they hold. Everything is
+read from `/proc` and `/sys` on this computer (`terminate_stats.py`); nothing
+is asked of a virtual machine itself, so what is free inside one is not shown.
+The GPU row needs a driver that says how busy the card is (amdgpu does).
 
 ### Mouse
 
@@ -65,7 +76,8 @@ copies on release; hold Shift while dragging for a plain selection.
 
 Home → **Remote view** starts a small web server (`terminate_web.py`, a systemd
 user service, so it runs with the app closed and after a reboot) that shows the
-same tabs in a browser on your other devices.
+same tabs in a browser on your other devices. Its Home page carries the same
+readings of the computer and its virtual machines.
 
 Who can open it:
 
@@ -153,5 +165,5 @@ Shift while dragging for a plain selection.
 ## Tests
 
 ```bash
-python3 -m unittest test_terminate_tmux test_terminate_web test_terminate_settings
+python3 -m unittest test_terminate_tmux test_terminate_web test_terminate_settings test_terminate_stats
 ```

@@ -218,6 +218,8 @@ class ServerTest(unittest.TestCase):
         state = json.loads(body)
         self.assertEqual([s['id'] for s in state['sessions']], [self.sid])
         self.assertEqual((state['typing'], state['device']), (False, 'this computer'))
+        self.assertEqual(state['computer']['meters'][0]['name'], 'CPU')  # how hard the computer is working
+        self.assertIn('machines', state['computer'])
 
     def test_2_a_page_elsewhere_cannot_reach_it(self):
         self.assertEqual(self.get('/', host='evil.example')[0], 421)  # a name pointed at us

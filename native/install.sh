@@ -7,7 +7,7 @@ share="$HOME/.local/share/terminate"
 mkdir -p "$share" "$HOME/.local/bin" "$HOME/.local/share/applications"
 mkdir -p "$share/web/vendor"
 install -m 644 "$here"/terminate_tmux.py "$here"/terminate_claude.py "$here"/terminate_config.py \
-  "$here"/terminate_home.py "$share/"
+  "$here"/terminate_home.py "$here"/terminate_stats.py "$share/"
 install -m 755 "$here/terminate.py" "$here/terminate_web.py" "$share/"
 install -m 644 "$here"/web/index.html "$here"/web/app.js "$here"/web/style.css "$share/web/"
 install -m 644 "$here"/web/vendor/* "$share/web/vendor/"

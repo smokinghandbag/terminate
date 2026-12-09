@@ -72,8 +72,10 @@ async function refresh() {
   }
   if (response.status === 403) return location.reload(); // switched off: show why
   if (!response.ok) return;
-  state = await response.json();
+  const { computer, ...rest } = await response.json();
+  state = rest;
   loaded = true;
+  renderComputer(computer);
   render();
 }
 
@@ -139,6 +141,57 @@ function render() {
   $('footnote').textContent = state.typing
     ? `This is ${state.device}. Control is on: you can type, open terminals and end sessions from here.`
     : `This is ${state.device}. View only: to do more from here, switch on “Control from the browser” in Terminate on ${state.host}.`;
+}
+
+// The computer tile. It changes with every reading, so it is updated in place: the bars glide, and
+// nothing else on Home is redrawn for it.
+const SPARK = { width: 120, height: 30, points: 60 }; // keep in step with HISTORY in terminate_stats.py
+
+function renderComputer(computer) {
+  $('computer-name').textContent = state.host;
+  $('computer-read').textContent = computer.summary;
+  // The computer's own meters, then one row per virtual machine under a small heading.
+  const meters = $('meters');
+  const rows = [...computer.meters, ...computer.machines];
+  const names = rows.map((m) => m.name).join('|');
+  if (meters.dataset.names !== names) { // a different set of rows: build them afresh
+    meters.dataset.names = names;
+    meters.replaceChildren(...rows.map((m) => {
+      const node = el('div', 'meter');
+      const track = el('span', 'track');
+      track.setAttribute('role', 'meter');
+      track.setAttribute('aria-label', m.name);
+      track.append(el('span', 'fill'));
+      node.append(el('span', 'name', m.name), track, el('b', 'figure'), el('span', 'detail'));
+      return node;
+    }));
+    if (computer.machines.length) meters.children[computer.meters.length].before(el('div', 'group', 'Virtual machines'));
+  }
+  meters.querySelectorAll('.meter').forEach((node, i) => {
+    const m = rows[i];
+    const [, track, figure, detail] = node.children;
+    node.className = `meter ${m.level}`;
+    node.title = m.more;
+    track.setAttribute('aria-valuenow', m.percent);
+    track.setAttribute('aria-valuetext', `${m.percent}%, ${m.detail}`);
+    track.firstChild.style.width = `${m.percent}%`;
+    figure.textContent = `${m.percent}%`;
+    detail.textContent = m.detail;
+  });
+
+  // The newest reading sits at the right edge; the scale is always 0 to 100%.
+  const { width, height, points } = SPARK;
+  const step = (width - 3) / (points - 1);
+  const history = computer.history.length ? computer.history : [0];
+  const spots = history.map((v, i) => [width - 3 - (history.length - 1 - i) * step, height - 3 - (v / 100) * (height - 6)]);
+  const line = spots.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join('');
+  const [lastX, lastY] = spots.at(-1);
+  $('spark-line').setAttribute('d', line);
+  $('spark-area').setAttribute('d', `${line}L${lastX.toFixed(1)} ${height}L${spots[0][0].toFixed(1)} ${height}Z`);
+  $('spark-dot').setAttribute('cx', lastX);
+  $('spark-dot').setAttribute('cy', lastY);
+  $('spark').setAttribute('class', computer.meters[0].level);
+  $('spark-title').textContent = `CPU over the last 2 minutes: between ${Math.min(...history)}% and ${Math.max(...history)}%`;
 }
 
 // One pill in the strip: click opens, × closes it in this browser, drag moves it.

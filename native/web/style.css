@@ -103,10 +103,41 @@ button.pill.home { --c: var(--text); padding: 6px 14px; }
 .heading p { margin: 2px 0 18px; color: var(--muted); }
 
 .card { background: var(--card); border-radius: 16px; padding: 6px; }
-#stats { display: flex; gap: 6px; padding: 12px 12px 14px; flex-wrap: wrap; }
-.stat { flex: 1; min-width: 4.5rem; }
-.stat b { display: block; font-size: 24px; line-height: 1.1; }
+.tiles { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 5fr); gap: 12px; margin-bottom: 12px; }
+.tile { padding: 14px 16px; }
+#stats { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 8px; align-content: center; }
+.stat b { display: block; font-size: 28px; line-height: 1.1; }
 .stat span { color: var(--muted); font-size: 13px; }
+
+/* The computer: a line of words, the CPU's last two minutes, and one meter per row. A meter is blue
+   until it runs high (amber), then nearly full (red); its track is a faint step of the same colour. */
+#computer header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
+#computer .words { flex: 1; min-width: 0; }
+#computer .words b, #computer .words span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#computer .words b { font-weight: 600; }
+#computer .words span { color: var(--muted); font-size: 13px; }
+#computer figure { flex: none; margin: 0; }
+#computer figcaption { color: var(--muted); font-size: 11px; text-align: right; }
+#spark, .meter { --level: #7aa2f7; }
+#spark.high, .meter.high { --level: var(--amber); }
+#spark.full, .meter.full { --level: #f7768e; }
+#spark { display: block; border-bottom: 1px solid var(--line); }
+#spark-line { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+#spark-area { fill: var(--muted); opacity: 0.14; }
+#spark-dot { fill: var(--level); }
+#meters { display: grid; grid-template-columns: minmax(0, auto) minmax(2.5rem, 1fr) auto minmax(0, auto); gap: 8px 10px; font-size: 13px; }
+.meter { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: center; }
+#meters .group { grid-column: 1 / -1; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.meter .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meter .track { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--level) 18%, transparent); overflow: hidden; }
+.meter .fill { display: block; height: 100%; border-radius: 999px; background: var(--level); transition: width 0.6s ease; }
+.meter .figure { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.meter .detail { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 600px) {
+  .tiles { grid-template-columns: minmax(0, 1fr); }
+  #stats { grid-template-columns: repeat(4, 1fr); }
+  .stat b { font-size: 24px; }
+}
 
 .session {
   --c: var(--muted);
@@ -127,6 +158,7 @@ button.pill.home { --c: var(--text); padding: 6px 14px; }
   text-align: left;
 }
 .session .open:hover { background: var(--hover); }
+.session:first-child, .empty:first-child { border-top: 0; }
 .session > .dot { margin-left: 12px; }
 .session > .words { padding: 12px 4px; }
 .dot { flex: none; width: 11px; height: 11px; border-radius: 50%; background: var(--c, var(--muted)); }

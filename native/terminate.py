@@ -14,6 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import terminate_claude as claude  # noqa: E402
 import terminate_config as config  # noqa: E402
 from terminate_home import Home, classes  # noqa: E402
+from terminate_stats import Monitor  # noqa: E402
 from terminate_tmux import Tmux  # noqa: E402
 
 # TERMINATE_SOCKET=default shows the sessions of your everyday tmux server as tabs. Those sessions are
@@ -26,6 +27,8 @@ BG, FG, STRIP, MUTED, HOVER, INK, CARD = '#1b1b1f', '#d7d7de', '#0f0f12', '#8b8b
 # Keep in step with PALETTE in web/app.js.
 PALETTE = [('Blue', '#7aa2f7'), ('Green', '#9ece6a'), ('Amber', '#e0af68'), ('Rose', '#f7768e'),
            ('Violet', '#bb9af7'), ('Sky', '#7dcfff'), ('Orange', '#ff9e64'), ('Teal', '#73daca')]
+# A meter on Home is blue until it runs high, then nearly full. Keep in step with web/style.css.
+LEVELS = {'': '#7aa2f7', 'high': '#e0af68', 'full': '#f7768e'}
 
 CSS = f"""
 notebook header, notebook header.top {{
@@ -62,7 +65,16 @@ notebook > stack {{ background: {BG}; }}
 .home-title {{ font-size: 26px; font-weight: 700; color: {FG}; }}
 .about {{ color: {MUTED}; font-size: 13px; }}
 .card {{ background: {CARD}; border-radius: 16px; padding: 6px; }}
-.stat-number {{ font-size: 24px; font-weight: 700; color: {FG}; }}
+.tile {{ padding: 14px 16px; }}
+.stat-number {{ font-size: 28px; font-weight: 700; color: {FG}; }}
+.caption {{ color: {MUTED}; font-size: 11px; }}
+.figure {{ font-weight: 600; color: {FG}; font-size: 13px; }}
+.figure-name {{ color: {FG}; font-size: 13px; }}
+.group {{ color: {MUTED}; font-size: 12px; border-top: 1px solid alpha({FG}, 0.1); padding-top: 9px; margin-top: 4px; }}
+.meter trough, .meter progress {{
+  min-height: 6px; border: none; border-radius: 999px; box-shadow: none; background-image: none; }}
+.spark {{ border-bottom: 1px solid alpha({MUTED}, 0.25); }}
+.spark-bar {{ background-color: alpha({MUTED}, 0.5); }}
 .option-title {{ font-weight: 600; color: {FG}; }}
 .link {{ color: #7aa2f7; }}
 .off {{ opacity: 0.45; }}
@@ -80,6 +92,9 @@ notebook > stack {{ background: {BG}; }}
   border-radius: 999px; padding: 4px 12px; min-height: 0; color: {MUTED}; font-size: 13px; }}
 .end:hover {{ background-color: alpha(#f7768e, 0.18); color: #f7768e; }}
 """ + ''.join(
+    f""".meter{'.' + name if name else ''} trough {{ background-color: alpha({c}, 0.18); }}
+.meter{'.' + name if name else ''} progress, .spark-bar.now{'.' + name if name else ''} {{ background-color: {c}; }}
+""" for name, c in LEVELS.items()) + ''.join(
     f""".pill.c{i} {{ background-color: alpha({c}, 0.16); color: {c}; }}
 .pill.c{i}.hover {{ background-color: alpha({c}, 0.3); }}
 .pill.c{i}.active {{ background-color: {c}; color: {INK}; }}
@@ -217,6 +232,7 @@ class App:
         self.win.add(self.book)
 
         # Home is always the first page. Session tabs follow it.
+        self.monitor = Monitor()
         self.home = Home(self)
         hoverable(self.home.handle, self.home.pill)
         self.book.append_page(self.home.page, self.home.handle)
@@ -343,6 +359,7 @@ class App:
 
     def refresh(self):
         """Once a second: names, sessions started elsewhere, the overview, and text copied in tmux."""
+        self.monitor.sample()  # also while Home is out of sight, so its two minutes are ready
         info = claude.sessions()
         sessions = self.tmux.sessions()
         shown = {t.sid: t for t in self.tabs}

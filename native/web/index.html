@@ -24,8 +24,23 @@
         <h1>Terminate</h1>
         <p id="summary"></p>
       </div>
+      <div class="tiles">
+        <section id="computer" class="card tile" aria-label="This computer">
+          <header>
+            <div class="words"><b id="computer-name"></b><span id="computer-read"></span></div>
+            <figure>
+              <svg id="spark" width="120" height="30" viewBox="0 0 120 30" role="img">
+                <title id="spark-title"></title>
+                <path id="spark-area"/><path id="spark-line"/><circle id="spark-dot" r="2.5"/>
+              </svg>
+              <figcaption>CPU · last 2 min</figcaption>
+            </figure>
+          </header>
+          <div id="meters"></div>
+        </section>
+        <section id="stats" class="card tile" aria-label="Sessions"></section>
+      </div>
       <section class="card">
-        <div id="stats"></div>
         <div id="sessions"></div>
       </section>
       <p id="footnote"></p>

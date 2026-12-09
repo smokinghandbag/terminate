@@ -39,6 +39,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, HERE)
 import terminate_claude as claude  # noqa: E402
 import terminate_config as config  # noqa: E402
+import terminate_stats as stats  # noqa: E402
 from terminate_tmux import Tmux  # noqa: E402
 
 SOCKET = os.environ.get('TERMINATE_SOCKET', 'terminate')
@@ -55,6 +56,7 @@ WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 MAX_FRAME = 256 * 1024
 MAX_VIEWERS = 12
 viewers = threading.BoundedSemaphore(MAX_VIEWERS)
+monitor = stats.Monitor()
 
 # The child only execs tmux, so forking from a threaded server is safe here.
 warnings.filterwarnings('ignore', category=DeprecationWarning, message='.*fork.*')
@@ -478,7 +480,7 @@ class Handler(BaseHTTPRequestHandler):
                              'about': about, 'color': s['color'], 'clients': int(s['clients'] or 0),
                              'created': s['created']})
         return {'host': socket.gethostname(), 'device': device, 'sessions': sessions,
-                'typing': bool(config.load()['remote']['typing'])}
+                'typing': bool(config.load()['remote']['typing']), 'computer': monitor.snapshot()}
 
     def websocket(self, sid, device, allowed):
         headers = self.headers
@@ -525,6 +527,7 @@ def main():
     port = int(config.load()['remote']['port'])
     servers = {}
     log(f'Terminate remote view for tmux server "{SOCKET}", port {port}')
+    threading.Thread(target=monitor.watch, daemon=True).start()
     while True:
         # Tailscale can come up after us, or change address: keep the listeners matching it.
         net = config.tailnet()
