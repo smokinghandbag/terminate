@@ -57,6 +57,7 @@ MAX_FRAME = 256 * 1024
 MAX_VIEWERS = 12
 viewers = threading.BoundedSemaphore(MAX_VIEWERS)
 monitor = stats.Monitor()
+tokens = claude.Tokens()
 
 # The child only execs tmux, so forking from a threaded server is safe here.
 warnings.filterwarnings('ignore', category=DeprecationWarning, message='.*fork.*')
@@ -472,15 +473,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def state(self, device):
         info = claude.sessions()
+        live = Tmux(SOCKET).sessions()
+        rank = {s['id']: at for at, s in enumerate(claude.order(live, info))}  # the order Home lists them in
         sessions = []
-        for s in Tmux(SOCKET).sessions():
+        for s in live:
             text, auto = claude.describe(s, info)
             kind, about = claude.state(s, info)
             sessions.append({'id': s['id'], 'name': s['name'], 'text': text, 'auto': auto, 'kind': kind,
                              'about': about, 'color': s['color'], 'clients': int(s['clients'] or 0),
-                             'created': s['created']})
+                             'created': s['created'], 'rank': rank[s['id']]})
         return {'host': socket.gethostname(), 'device': device, 'sessions': sessions,
-                'typing': bool(config.load()['remote']['typing']), 'computer': monitor.snapshot()}
+                'typing': bool(config.load()['remote']['typing']),
+                'computer': monitor.snapshot(), 'usage': tokens.rows(live, info)}
 
     def websocket(self, sid, device, allowed):
         headers = self.headers
@@ -527,7 +531,7 @@ def main():
     port = int(config.load()['remote']['port'])
     servers = {}
     log(f'Terminate remote view for tmux server "{SOCKET}", port {port}')
-    threading.Thread(target=monitor.watch, daemon=True).start()
+    threading.Thread(target=monitor.watch, args=(tokens.refresh,), daemon=True).start()
     while True:
         # Tailscale can come up after us, or change address: keep the listeners matching it.
         net = config.tailnet()

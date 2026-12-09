@@ -3,6 +3,7 @@
 import os
 import signal
 import sys
+import threading
 
 import gi
 gi.require_version('Gtk', '3.0')
@@ -62,11 +63,12 @@ notebook > stack {{ background: {BG}; }}
 .hint {{ font-size: smaller; }}
 
 .home, .home viewport {{ background: {BG}; }}
-.home-title {{ font-size: 26px; font-weight: 700; color: {FG}; }}
+.home-title {{ font-size: 24px; font-weight: 700; color: {FG}; }}
+.grip {{ color: {MUTED}; opacity: 0.6; }}
 .about {{ color: {MUTED}; font-size: 13px; }}
 .card {{ background: {CARD}; border-radius: 16px; padding: 6px; }}
 .tile {{ padding: 14px 16px; }}
-.stat-number {{ font-size: 28px; font-weight: 700; color: {FG}; }}
+.stat-number {{ font-size: 26px; font-weight: 700; color: {FG}; }}
 .caption {{ color: {MUTED}; font-size: 11px; }}
 .figure {{ font-weight: 600; color: {FG}; font-size: 13px; }}
 .figure-name {{ color: {FG}; font-size: 13px; }}
@@ -79,6 +81,7 @@ notebook > stack {{ background: {BG}; }}
 .link {{ color: #7aa2f7; }}
 .off {{ opacity: 0.45; }}
 .tag {{ border-radius: 999px; padding: 1px 9px; font-size: 12px; background-color: alpha({FG}, 0.09); color: {MUTED}; }}
+.tag.alert {{ background-color: transparent; border: 1px solid {LEVELS['high']}; color: {LEVELS['high']}; }}
 .primary, .quiet {{
   border: none; box-shadow: none; background-image: none; -gtk-icon-shadow: none; text-shadow: none;
   border-radius: 999px; padding: 6px 16px; min-height: 0; }}
@@ -100,7 +103,12 @@ notebook > stack {{ background: {BG}; }}
 .pill.c{i}.active {{ background-color: {c}; color: {INK}; }}
 .swatch.c{i}, .swatch.c{i}:hover, .dot.c{i} {{ background-color: {c}; }}
 .dot.c{i}.working {{ box-shadow: 0 0 0 4px alpha({c}, 0.28); }}
-""" for i, (_name, c) in enumerate(PALETTE))
+.meter.c{i} trough {{ background-color: alpha({c}, 0.18); }}
+.meter.c{i} progress {{ background-color: {c}; }}
+""" for i, (_name, c) in enumerate(PALETTE)) + f"""
+.dot.alert {{ background-color: {LEVELS['high']}; }}
+.dot.waiting {{ box-shadow: 0 0 0 2px {CARD}, 0 0 0 4px {LEVELS['high']}; }}
+"""
 
 
 def rgba(spec):
@@ -232,7 +240,9 @@ class App:
         self.win.add(self.book)
 
         # Home is always the first page. Session tabs follow it.
-        self.monitor = Monitor()
+        # The readings keep themselves fresh on a thread of their own, also while Home is out of sight.
+        self.monitor, self.tokens = Monitor(), claude.Tokens()
+        threading.Thread(target=self.monitor.watch, args=(self.tokens.refresh,), daemon=True).start()
         self.home = Home(self)
         hoverable(self.home.handle, self.home.pill)
         self.book.append_page(self.home.page, self.home.handle)
@@ -359,7 +369,6 @@ class App:
 
     def refresh(self):
         """Once a second: names, sessions started elsewhere, the overview, and text copied in tmux."""
-        self.monitor.sample()  # also while Home is out of sight, so its two minutes are ready
         info = claude.sessions()
         sessions = self.tmux.sessions()
         shown = {t.sid: t for t in self.tabs}

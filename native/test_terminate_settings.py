@@ -1,4 +1,5 @@
 """Settings and the words on the Home screen. Run: python3 -m unittest -v test_terminate_settings."""
+import datetime
 import json
 import os
 import stat
@@ -84,6 +85,30 @@ class TailscaleTest(unittest.TestCase):
         self.assertEqual([d['id'] for d in net['devices']], ['nA'])
 
 
+class TilesTest(unittest.TestCase):
+    START = [['computer', 'activity'], ['sessions'], ['containers']]
+    THREE, TWO, ONE = [[0], [1], [2]], [[0, 2], [1]], [[0, 1, 2]]  # which columns share one on screen
+
+    def test_a_saved_arrangement_keeps_each_known_tile_once(self):
+        self.assertEqual(config.tiles(None, self.START), self.START)
+        self.assertEqual(config.tiles([['sessions', 'gone', 'sessions'], 'nonsense'], self.START),
+                         [['sessions', 'computer', 'activity'], [], ['containers']])
+
+    def test_a_dropped_tile_lands_where_it_was_dropped(self):
+        tiles = config.move_tile(self.START, self.THREE, 'containers', 0, 'computer')
+        self.assertEqual(tiles, [['containers', 'computer', 'activity'], ['sessions'], []])
+        tiles = config.move_tile(tiles, self.THREE, 'activity', 2)  # into an empty column
+        self.assertEqual(tiles, [['containers', 'computer'], ['sessions'], ['activity']])
+        # Two columns on screen: the first and third share one. The moved tile joins its neighbour's.
+        tiles = config.move_tile(tiles, self.TWO, 'computer', 1)
+        self.assertEqual(tiles, [['containers'], ['sessions', 'computer'], ['activity']])
+        tiles = config.move_tile(tiles, self.TWO, 'sessions', 0, 'activity')
+        self.assertEqual(tiles, [['containers', 'sessions'], ['computer'], ['activity']])
+        tiles = config.move_tile(tiles, self.ONE, 'activity', 0, 'containers')  # to the very top
+        self.assertEqual(tiles, [['activity', 'containers', 'sessions'], ['computer'], []])
+        self.assertEqual(sorted(sum(tiles, [])), sorted(sum(self.START, [])))  # none lost, none twice
+
+
 class WordsTest(unittest.TestCase):
     S = {'pane_pid': '10', 'title': 'bash — tmp', 'label': ''}
 
@@ -98,12 +123,74 @@ class WordsTest(unittest.TestCase):
         self.assertEqual(claude.state(self.S, {'10': {'name': 'x', 'status': 'busy', 'since': 0}})[0], 'working')
         self.assertEqual(claude.state(self.S, {'10': {'name': 'x', 'status': 'idle', 'since': 0}}),
                          ('idle', 'Claude is idle'))
+        waiting = {'10': {'name': 'x', 'status': 'waiting', 'waiting': 'input needed', 'since': 0}}
+        self.assertEqual(claude.state(self.S, waiting), ('waiting', 'Waiting for you: input needed'))
+
+    def test_home_lists_the_ones_that_need_you_first(self):
+        sessions = [{'pane_pid': str(pid), 'title': 'bash', 'label': ''} for pid in range(5)]
+        info = {'0': {'status': 'idle', 'since': 100}, '1': {'status': 'busy', 'since': 50},
+                '2': {'status': 'waiting', 'since': 10}, '3': {'status': 'idle', 'since': 200}}  # 4 is a shell
+        self.assertEqual([s['pane_pid'] for s in claude.order(sessions, info)], ['2', '1', '3', '0', '4'])
 
     def test_ago(self):
         now = 1_000_000
         for seconds, words in ((30, 'just now'), (600, '10 min'), (3 * 3600, '3 h'), (4 * 86400, '4 days')):
             self.assertEqual(claude.ago(now - seconds, now), words)
         self.assertEqual(claude.ago(0, now), '')
+
+    def test_short_numbers(self):
+        self.assertEqual([claude.short(n) for n in (0, 950, 12_345, 3_290_000, 2_500_000_000)],
+                         ['0', '950', '12.3k', '3.3M', '2.5B'])
+
+
+class TokensTest(unittest.TestCase):
+    def test_todays_tokens_are_counted_once_and_as_they_arrive(self):
+        base = tempfile.mkdtemp(prefix='terminate-test-')
+        os.makedirs(f'{base}/sessions')
+        os.makedirs(f'{base}/projects/-home-me/abc/subagents')
+        with open(f'{base}/sessions/1.json', 'w') as f:
+            json.dump({'pid': 1, 'sessionId': 'abc'}, f)
+        now = datetime.datetime.now(datetime.timezone.utc)
+
+        def reply(name, days_ago, fresh, written, reread):
+            stamp = (now - datetime.timedelta(days=days_ago)).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+            usage = {'input_tokens': 1, 'cache_creation_input_tokens': fresh - 1, 'output_tokens': written,
+                     'cache_read_input_tokens': reread}
+            return json.dumps({'type': 'assistant', 'timestamp': stamp, 'message': {'id': name, 'usage': usage}}) + '\n'
+
+        main = f'{base}/projects/-home-me/abc.jsonl'
+        with open(main, 'w') as f:
+            for n in range(3000):  # days of older work, more than the reader will wade through
+                f.write(reply(f'old{n}', 2, 1000, 1000, 1000))
+            f.write(json.dumps({'type': 'user', 'message': {'content': 'hello'}}) + '\n')  # undated
+            f.write(reply('m1', 0, 100, 20, 5000) * 3)  # one reply, written as three lines
+        with open(f'{base}/projects/-home-me/abc/subagents/agent-1.jsonl', 'w') as f:
+            f.write(reply('s1', 0, 50, 5, 0))  # a sub-agent counts towards its session
+
+        real, claude.BASE = claude.BASE, base
+        try:
+            tokens = claude.Tokens()
+            tokens.refresh(0)
+            used = tokens.of({'id': 'abc'})
+            self.assertEqual((used['tokens'], used['text']), (175, '175'))
+            self.assertIn('5.0k re-read', used['about'])
+            self.assertIn('now 5.1k tokens long', used['about'])
+            with open(main, 'a') as f:
+                f.write(reply('m2', 0, 1000, 500, 0))
+                f.write('{"type":"assistant","mess')  # still being written
+            tokens.refresh(0)
+            self.assertEqual(tokens.of({'id': 'abc'})['tokens'], 1675)
+            self.assertEqual(tokens.of({'id': 'someone-else'}), {'tokens': 0, 'text': '0', 'about': ''})
+            self.assertEqual(tokens.of(None)['tokens'], 0)  # a plain shell
+
+            sessions = [{'pane_pid': '10', 'title': 't', 'label': 'Mine', 'color': '2'},
+                        {'pane_pid': '11', 'title': 'bash', 'label': '', 'color': ''}]
+            rows = tokens.rows(sessions, {'10': {'name': 'x', 'id': 'abc'}})
+            self.assertEqual(rows['total'], '1.7k')
+            self.assertEqual([(r['name'], r['percent'], r['figure'], r['color']) for r in rows['rows']],
+                             [('Mine', 100, '1.7k', '2')])
+        finally:
+            claude.BASE = real
 
 
 if __name__ == '__main__':

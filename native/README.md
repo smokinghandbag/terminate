@@ -47,22 +47,38 @@ until the app restarts.
 
 ### Home
 
-The first tab (Ctrl+Shift+H) is Home: how hard the computer is working, how
-many sessions are running, which Claude Code sessions are working or idle,
-which sessions have no tab, and the app's switches (remote view, control from
-the browser, open at login, text size). Each session has an **End** button,
-which asks first and then closes the tmux session for good. Closing the last
-tab leaves you on Home.
+The first tab (Ctrl+Shift+H) is Home: tiles in up to three columns (two in a
+narrower window, one in a narrow one). Drag a tile by its header to move it up,
+down or into another column; the arrangement is kept (`tiles` in
+`~/.config/terminate/config.json`). Closing the last tab leaves you on Home.
 
-The computer's tile, left of the session counter, gives a line of words
-("Light work", "Busy", "Flat out"), the CPU's last two minutes, and a meter
-each for CPU, GPU, memory, swap and the system disk. A meter is blue, turns
-amber when it runs high and red when it is nearly full; point at a row for
-more. Running libvirt virtual machines get a row each: how busy their own
-cores are, and how much of this computer's memory they hold. Everything is
-read from `/proc` and `/sys` on this computer (`terminate_stats.py`); nothing
-is asked of a virtual machine itself, so what is free inside one is not shown.
-The GPU row needs a driver that says how busy the card is (amdgpu does).
+- **The computer**: a line of words ("Light work", "Busy", "Flat out"), the
+  CPU's last two minutes, and a meter each for CPU, GPU, memory, swap and the
+  system disk. A meter is blue, turns amber when it runs high and red when it
+  is nearly full; point at a row for more. Running libvirt virtual machines
+  get a row each: how busy their own cores are, and how much of this
+  computer's memory they hold. The GPU row needs a driver that says how busy
+  the card is (amdgpu does).
+- **Activity**: how many sessions there are, and how many are waiting for
+  you, working, idle, or plain shells. Below it, the tokens each Claude Code
+  session used today, the hungriest first. The figure is what a session read
+  for the first time plus what it wrote; re-reading its own cached
+  conversation is left out and given when you point at a row, with the
+  conversation's size. Sub-agents count towards their session.
+- **Sessions**: every session, the ones waiting for you first, then the ones
+  at work, then the rest; a session moves up as soon as its state changes.
+  Click one to open it. **End** asks first, then closes the tmux session for
+  good.
+- **Containers**, where Docker runs any: how many, the memory they hold, any
+  that are unhealthy or restarting by name, and the few working hardest.
+- **Options** (remote view, control from the browser, open at login, text
+  size) and **Shortcuts**.
+
+The readings come from `/proc` and `/sys` on this computer
+(`terminate_stats.py`) and from the files Claude Code keeps under `~/.claude`
+(`terminate_claude.py`). Nothing is asked of a virtual machine or a container
+itself, so what is free inside one is not shown; only the containers' names
+and health come from `docker ps`.
 
 ### Mouse
 
@@ -76,8 +92,9 @@ copies on release; hold Shift while dragging for a plain selection.
 
 Home → **Remote view** starts a small web server (`terminate_web.py`, a systemd
 user service, so it runs with the app closed and after a reboot) that shows the
-same tabs in a browser on your other devices. Its Home page carries the same
-readings of the computer and its virtual machines.
+same tabs in a browser on your other devices. Its Home page has the same
+tiles (all but Options and Shortcuts), and each browser keeps its own
+arrangement of them.
 
 Who can open it:
 

@@ -13,6 +13,7 @@ AUTOSTART_PATH = os.path.join(CONFIG_HOME, 'autostart', 'terminate.desktop')
 
 DEFAULTS = {
     'scale': 1.0,  # text size in the desktop app
+    'tiles': [],   # the desktop Home's tiles, a list per column; empty: where they start
     'remote': {
         'port': 3017,
         'typing': False,  # off: browsers can only watch. On: they type, open terminals, end sessions
@@ -21,6 +22,36 @@ DEFAULTS = {
         'proxy_key': '',  # shared with a reverse proxy in front of those names; empty: no proxy is trusted
     },
 }
+
+
+def tiles(saved, start):
+    """Home's tiles, a list per column: what was saved, with each known tile once. A tile that is new
+    since then takes its starting place."""
+    known = [name for names in start for name in names]
+    seen, columns = set(), []
+    for at in range(len(start)):
+        names = saved[at] if isinstance(saved, list) and at < len(saved) and isinstance(saved[at], list) else []
+        columns.append([n for n in names if n in known and not (n in seen or seen.add(n))])
+    for at, names in enumerate(start):
+        columns[at] += [n for n in names if n not in seen]
+    return columns
+
+
+def move_tile(columns, shared, tile, to, before=None):
+    """The arrangement after a tile is dropped in the `to`-th column on screen, above the tile
+    `before` (or at the end). `shared` says which columns share one on a narrow screen. Tiles stay in
+    their own column; the moved one joins the column of the tile above it, or at the top, of the one below."""
+    home = {name: at for at, names in enumerate(columns) for name in names}
+    shown = [[name for at in group for name in columns[at] if name != tile] for group in shared]
+    names = shown[to]
+    names.insert(names.index(before) if before in names else len(names), tile)
+    at = names.index(tile)
+    home[tile] = home[names[at - 1]] if at else home[names[1]] if len(names) > 1 else shared[to][0]
+    after = [[] for _ in columns]
+    for names in shown:
+        for name in names:
+            after[home[name]].append(name)
+    return after
 
 
 def load():

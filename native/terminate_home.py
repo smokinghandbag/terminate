@@ -1,4 +1,5 @@
-"""The Home screen: how hard the computer is working, what is running, and the app's few switches."""
+"""The Home screen: tiles in up to three columns. How hard the computer is working, what the sessions
+are doing and used today, the containers, and the app's few switches. A tile is moved by its header."""
 import socket
 
 import gi
@@ -11,6 +12,12 @@ import terminate_config as config  # noqa: E402
 import terminate_stats as stats  # noqa: E402
 
 SPARK_HEIGHT = 30  # pixels for 100% of the CPU
+# Where each tile starts, a list per column; with room for fewer columns, some share one. The window
+# is at least so wide: so many columns. Keep in step with TILES and SHARED in web/app.js.
+TILES = [['computer', 'activity'], ['sessions'], ['containers', 'options', 'shortcuts']]
+SHARED = {3: [[0], [1], [2]], 2: [[0, 2], [1]], 1: [[0, 1, 2]]}
+WIDTHS = ((1180, 3), (760, 2), (0, 1))
+MOVE = [Gtk.TargetEntry.new('terminate-tile', Gtk.TargetFlags.SAME_APP, 0)]
 SHORTCUTS = [
     ('New tab', 'Ctrl+Shift+T'), ('Close tab', 'Ctrl+Shift+W'),
     ('Rename or recolour a tab', 'Ctrl+Shift+R'), ('All sessions', 'Ctrl+Shift+S'),
@@ -26,11 +33,11 @@ def classes(widget, *names):
     return widget
 
 
-def set_level(widget, level):
-    """Colour a meter by how full it is: '' (calm), 'high' or 'full'."""
-    for name in ('high', 'full'):
-        ctx = widget.get_style_context()
-        (ctx.add_class if name == level else ctx.remove_class)(name)
+def paint(bar, level, color=''):
+    """Colour a meter: by how full it is ('', 'high' or 'full'), or in a session's own colour."""
+    ctx = bar.get_style_context()
+    for name in ['high', 'full'] + [f'c{i}' for i in range(8)]:
+        (ctx.add_class if name in (level, f'c{color}') else ctx.remove_class)(name)
 
 
 def label(text='', *names, **props):
@@ -40,6 +47,42 @@ def label(text='', *names, **props):
 
 def column(spacing=0, **props):
     return Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=spacing, **props)
+
+
+class Meters(Gtk.Grid):
+    """A list of meters: a name, a bar, a figure and a few words per row, with a small heading before
+    some rows. Rebuilt only when the rows' names change."""
+
+    def __init__(self):
+        super().__init__(column_spacing=10, row_spacing=7)
+        self.names, self.rows = None, []
+
+    def fill(self, rows, headings=None):
+        headings = headings or {}
+        names = ([m['name'] for m in rows], headings)
+        if names != self.names:
+            self.names, self.rows = names, []
+            for child in self.get_children():
+                child.destroy()
+            for m in rows:
+                line = len(self.rows) + sum(1 for at in headings if at <= len(self.rows))
+                if len(self.rows) in headings:  # the heading takes the line above
+                    self.attach(label(headings[len(self.rows)], 'group'), 0, line - 1, 4, 1)
+                row = (label(m['name'], 'figure-name', ellipsize=Pango.EllipsizeMode.END, max_width_chars=24),
+                       classes(Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER), 'meter'),
+                       label('', 'figure', xalign=1), label('', 'about'))
+                for at, widget in enumerate(row):
+                    self.attach(widget, at, line, 1, 1)
+                self.rows.append(row)
+            self.show_all()
+        for m, row in zip(rows, self.rows):
+            _name, bar, figure, detail = row
+            bar.set_fraction(m['percent'] / 100)
+            paint(bar, m['level'], m.get('color', ''))
+            figure.set_text(m['figure'])
+            detail.set_text(m['detail'])
+            for widget in row:
+                widget.set_tooltip_text(m['more'])
 
 
 class Home:
@@ -58,45 +101,108 @@ class Home:
         self.handle.show_all()
 
         self.page = classes(Gtk.ScrolledWindow(), 'home')
-        body = column(18, halign=Gtk.Align.CENTER)
-        body.set_size_request(700, -1)
-        for side in ('top', 'bottom'):
-            getattr(body, f'set_margin_{side}')(30)
-        for side in ('start', 'end'):
-            getattr(body, f'set_margin_{side}')(24)
-        tiles = Gtk.Box(spacing=12)
-        tiles.pack_start(self.computer(), True, True, 0)
-        tiles.pack_start(self.counter(), False, False, 0)
-        for part in (self.heading(), tiles, self.overview(), self.options(), self.shortcuts()):
-            body.pack_start(part, False, False, 0)
+        body = column(14)
+        for side, space in (('top', 20), ('bottom', 28), ('start', 20), ('end', 20)):
+            getattr(body, f'set_margin_{side}')(space)
+        body.pack_start(self.heading(), False, False, 0)
+
+        # Three columns; a tile dropped on one lands there. Fewer are shown in a narrow window.
+        grid = Gtk.Box(spacing=12, homogeneous=True)
+        self.columns = [column(12) for _ in TILES]
+        for box in self.columns:
+            box.drag_dest_set(Gtk.DestDefaults.ALL, MOVE, Gdk.DragAction.MOVE)
+            box.connect('drag-data-received', self.dropped)
+            grid.pack_start(box, True, True, 0)
+        body.pack_start(grid, False, False, 0)
+        self.tiles = {'computer': self.computer(), 'activity': self.activity(), 'sessions': self.overview(),
+                      'containers': self.containers(), 'options': self.options(), 'shortcuts': self.shortcuts()}
+        self.layout = config.tiles(config.load().get('tiles'), TILES)
+        self.shown = 0  # columns on screen; set when the window's width is known
+        self.page.connect('size-allocate', self.fit)
         self.page.add(body)
         self.page.show_all()
 
-    # Parts
+    # The grid
+
+    def tile(self, name, title, note=None, side=None):
+        """A card with a header to move it by. Returns the card and the header's second line."""
+        card = classes(column(12), 'card', 'tile')
+        words = column(2)
+        words.pack_start(label(title, 'option-title', ellipsize=Pango.EllipsizeMode.END), False, False, 0)
+        about = label(note or '', 'about', ellipsize=Pango.EllipsizeMode.END)
+        if note is not None:
+            words.pack_start(about, False, False, 0)
+        head = Gtk.Box(spacing=12)
+        head.pack_start(words, True, True, 0)
+        if side:
+            head.pack_start(side, False, False, 0)
+        grip = classes(Gtk.Image.new_from_icon_name('list-drag-handle-symbolic', Gtk.IconSize.MENU), 'grip')
+        grip.set_valign(Gtk.Align.START)
+        head.pack_start(grip, False, False, 0)
+        handle = Gtk.EventBox(visible_window=False)
+        handle.add(head)
+        handle.set_tooltip_text('Drag to move this tile')
+        handle.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, MOVE, Gdk.DragAction.MOVE)
+        handle.connect('drag-data-get', lambda _w, _context, data, _info, _time:
+                       data.set(data.get_target(), 8, name.encode()))
+        card.pack_start(handle, False, False, 0)
+        return card, about
+
+    def fit(self, _page, allocation):
+        count = next(n for width, n in WIDTHS if allocation.width >= width)
+        if count != self.shown:
+            self.shown = count
+            GLib.idle_add(self.place)  # not while the window is being laid out
+
+    def place(self):
+        """Put every tile in its column, as the arrangement and the number of columns on screen say."""
+        shared = SHARED[self.shown]
+        for card in self.tiles.values():
+            if card.get_parent():
+                card.get_parent().remove(card)
+        for at, box in enumerate(self.columns):
+            box.set_visible(at < len(shared))
+            for name in (name for c in shared[at] for name in self.layout[c]) if at < len(shared) else ():
+                box.pack_start(self.tiles[name], False, False, 0)
+                self.tiles[name].show_all()  # all but what keeps itself hidden
+        return False
+
+    def dropped(self, box, _context, _x, y, data, _info, _time):
+        """A tile was dropped on a column: it lands above the first tile whose middle is below the pointer."""
+        name = (data.get_data() or b'').decode()
+        if name not in self.tiles:
+            return
+        before = None
+        for other, card in self.tiles.items():
+            if other != name and card.get_parent() is box and card.get_visible():
+                top = card.translate_coordinates(box, 0, 0)[1]
+                if y < top + card.get_allocated_height() / 2 and (before is None or top < before[0]):
+                    before = (top, other)
+        self.layout = config.move_tile(self.layout, SHARED[self.shown], name, self.columns.index(box),
+                                       before and before[1])
+        settings = config.load()
+        settings['tiles'] = self.layout
+        config.save(settings)
+        self.place()
+
+    # Tiles
 
     def heading(self):
         box = Gtk.Box(spacing=12)
-        words = column(2)
-        words.pack_start(label('Terminate', 'home-title'), False, False, 0)
-        self.summary = label('', 'about')
-        words.pack_start(self.summary, False, False, 0)
+        box.pack_start(label('Terminate', 'home-title'), False, False, 0)
+        self.summary = label('', 'about', ellipsize=Pango.EllipsizeMode.END)
+        self.summary.set_valign(Gtk.Align.BASELINE)
         new = classes(Gtk.Button(label='New session'), 'primary')
         new.set_valign(Gtk.Align.CENTER)
         new.connect('clicked', lambda *_: self.app.new_tab())
-        box.pack_start(words, True, True, 0)
+        box.pack_start(self.summary, True, True, 0)
         box.pack_start(new, False, False, 0)
         return box
 
     def computer(self):
-        """The computer tile: a line of words, the CPU's last two minutes, and one meter per row."""
-        card = classes(column(12), 'card', 'tile')
-        head = Gtk.Box(spacing=12)
-        words = column(2)
-        words.pack_start(label(socket.gethostname(), 'option-title'), False, False, 0)
-        self.read = label('', 'about')
-        words.pack_start(self.read, False, False, 0)
-        # The CPU's last two minutes, as one thin column per reading: drawn with plain widgets, so it
-        # needs no drawing library and stays sharp at any screen scale.
+        """A line of words, the CPU's last two minutes, and one meter per row."""
+        # The two minutes are one thin column per reading: drawn with plain widgets, so they need no
+        # drawing library and stay sharp at any screen scale.
         self.spark = classes(Gtk.Box(), 'spark')
         self.spark.set_size_request(-1, SPARK_HEIGHT)
         for _ in range(stats.HISTORY):
@@ -105,85 +211,67 @@ class Home:
         spark = column(1)
         spark.pack_start(self.spark, False, False, 0)
         spark.pack_start(label('CPU · last 2 min', 'caption', xalign=1), False, False, 0)
-        head.pack_start(words, True, True, 0)
-        head.pack_start(spark, False, False, 0)
-        self.meters = Gtk.Grid(column_spacing=10, row_spacing=7)
-        self.meter_rows = {}
-        card.pack_start(head, False, False, 0)
+        card, self.read = self.tile('computer', socket.gethostname(), '', spark)
+        self.meters = Meters()
         card.pack_start(self.meters, False, False, 0)
         return card
 
-    def measure(self, facts):
-        """The computer tile, from terminate_stats. Its rows are rebuilt only when their names change."""
-        self.read.set_text(facts['summary'])
-        history = facts['history'] or [0]
-        bars = self.spark.get_children()
-        for bar, busy in zip(bars, [0] * (len(bars) - len(history)) + history):  # the newest on the right
-            bar.set_size_request(2, round(busy * SPARK_HEIGHT / 100))
-        set_level(bars[-1], facts['meters'][0]['level'])
-        self.spark.set_tooltip_text(f'CPU over the last 2 minutes: between {min(history)}% and {max(history)}%')
-        # The computer's own meters, then one row per virtual machine under a small heading.
-        rows = facts['meters'] + facts['machines']
-        if [m['name'] for m in rows] != list(self.meter_rows):
-            for child in self.meters.get_children():
-                child.destroy()
-            self.meter_rows = {}
-            for i, m in enumerate(rows):
-                bar = classes(Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER), 'meter')
-                row = (label(m['name'], 'figure-name', ellipsize=Pango.EllipsizeMode.END, max_width_chars=16),
-                       bar, label('', 'figure', xalign=1, width_chars=4), label('', 'about'))
-                at = i + (i >= len(facts['meters']))  # the heading takes a line of its own
-                for column_at, widget in enumerate(row):
-                    self.meters.attach(widget, column_at, at, 1, 1)
-                self.meter_rows[m['name']] = row
-            if facts['machines']:
-                self.meters.attach(label('Virtual machines', 'group'), 0, len(facts['meters']), 4, 1)
-            self.meters.show_all()
-        for m in rows:
-            row = _name, bar, figure, detail = self.meter_rows[m['name']]
-            bar.set_fraction(m['percent'] / 100)
-            set_level(bar, m['level'])
-            figure.set_text(f"{m['percent']}%")
-            detail.set_text(m['detail'])
-            for widget in row:
-                widget.set_tooltip_text(m['more'])
-
-    def counter(self):
-        """The session counter, to the right of the computer."""
-        card = classes(column(), 'card', 'tile')
-        card.set_size_request(230, -1)
-        grid = Gtk.Grid(column_homogeneous=True, row_spacing=14, valign=Gtk.Align.CENTER)
+    def activity(self):
+        """The session counter, and what the sessions used today."""
+        card, _about = self.tile('activity', 'Activity')
+        counter = Gtk.Box(homogeneous=True)
         self.numbers = {}
-        for i, name in enumerate(('Sessions', 'Working', 'Idle', 'Shells')):
+        for name in ('Sessions', 'Waiting', 'Working', 'Idle', 'Shells'):
             stat = column(0)
             self.numbers[name] = label('0', 'stat-number')
+            words = Gtk.Box(spacing=5)
+            if name == 'Waiting':  # an amber dot beside the word while a session waits for you
+                self.waiting = classes(Gtk.Box(valign=Gtk.Align.CENTER), 'dot', 'alert')
+                self.waiting.set_no_show_all(True)
+                words.pack_start(self.waiting, False, False, 0)
+            words.pack_start(label(name, 'about'), False, False, 0)
             stat.pack_start(self.numbers[name], False, False, 0)
-            stat.pack_start(label(name, 'about'), False, False, 0)
-            grid.attach(stat, i % 2, i // 2, 1, 1)
-        card.pack_start(grid, True, True, 0)
+            stat.pack_start(words, False, False, 0)
+            counter.pack_start(stat, True, True, 0)
+        card.pack_start(counter, False, False, 0)
+        used = classes(Gtk.Box(spacing=8), 'group')
+        used.pack_start(label('Tokens today', 'about'), False, False, 0)
+        self.token_total = label('', 'option-title')
+        used.pack_start(self.token_total, False, False, 0)
+        card.pack_start(used, False, False, 0)
+        self.tokens = Meters()
+        card.pack_start(self.tokens, False, False, 0)
         return card
 
     def overview(self):
-        card = classes(column(), 'card')
+        card, _about = self.tile('sessions', 'Sessions', 'The ones waiting for you first, then the ones at work')
         self.rows = column(2)
         self.open_hidden = classes(Gtk.Button(), 'quiet')
         self.open_hidden.set_halign(Gtk.Align.START)
-        self.open_hidden.set_margin_start(8)
-        self.open_hidden.set_margin_top(6)
-        self.open_hidden.set_margin_bottom(6)
         self.open_hidden.set_no_show_all(True)
         self.open_hidden.connect('clicked', lambda *_: self.app.open_all())
         for part in (self.rows, self.open_hidden):
             card.pack_start(part, False, False, 0)
         return card
 
+    def containers(self):
+        """Docker's containers, where there are any: the ones in trouble by name, then the busiest."""
+        card, self.containers_read = self.tile('containers', 'Containers', '')
+        card.set_no_show_all(True)
+        self.trouble = column(4)
+        self.busiest = Meters()
+        for part in (self.trouble, self.busiest):
+            card.pack_start(part, False, False, 0)
+        for child in card.get_children():
+            child.show_all()
+        return card
+
     def option(self, title, about, control):
         """One row of the options card: words on the left, its control on the right."""
         row = Gtk.Box(spacing=16)
-        row.set_border_width(12)
         words = column(2)
         words.pack_start(label(title, 'option-title'), False, False, 0)
-        text = label(about, 'about', wrap=True, max_width_chars=58)
+        text = label(about, 'about', wrap=True, max_width_chars=40)
         words.pack_start(text, False, False, 0)
         control.set_valign(Gtk.Align.CENTER)
         row.pack_start(words, True, True, 0)
@@ -191,18 +279,19 @@ class Home:
         return row, text, words
 
     def options(self):
-        card = classes(column(), 'card')
+        card, _about = self.tile('options', 'Options')
+        card.set_spacing(16)
 
         self.remote = Gtk.Switch()
         self.remote.connect('notify::active', self.on_remote)
         row, self.remote_about, words = self.option('Remote view', '', self.remote)
         self.link = Gtk.Box(spacing=8)
         self.link.set_no_show_all(True)
-        self.link_text = label('', 'link', selectable=True)
+        self.link_text = label('', 'link', selectable=True, ellipsize=Pango.EllipsizeMode.END)
         copy = classes(Gtk.Button(label='Copy link'), 'quiet')
         copy.connect('clicked', lambda *_: Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(
             self.link_text.get_text(), -1))
-        self.link.pack_start(self.link_text, False, False, 0)
+        self.link.pack_start(self.link_text, True, True, 0)
         self.link.pack_start(copy, False, False, 0)
         self.link_text.show()
         copy.show()
@@ -211,9 +300,6 @@ class Home:
 
         # Which devices: shown while remote view is on.
         self.devices = column(0)
-        self.devices.set_margin_start(12)
-        self.devices.set_margin_end(12)
-        self.devices.set_margin_bottom(8)
         self.devices.set_no_show_all(True)
         card.pack_start(self.devices, False, False, 0)
 
@@ -246,17 +332,11 @@ class Home:
         return card
 
     def shortcuts(self):
-        card = classes(column(), 'card')
+        card, _about = self.tile('shortcuts', 'Shortcuts')
         grid = Gtk.Grid(column_spacing=14, row_spacing=10)
-        grid.set_border_width(14)
         for i, (what, keys) in enumerate(SHORTCUTS):
-            col = (i % 2) * 2
-            grid.attach(label(what, hexpand=True), col, i // 2, 1, 1)
-            grid.attach(label(keys, 'about'), col + 1, i // 2, 1, 1)
-        heading = label('Shortcuts', 'option-title')
-        heading.set_margin_start(14)
-        heading.set_margin_top(12)
-        card.pack_start(heading, False, False, 0)
+            grid.attach(label(what, 'figure-name', hexpand=True), 0, i, 1, 1)
+            grid.attach(label(keys, 'about'), 1, i, 1, 1)
         card.pack_start(grid, False, False, 0)
         return card
 
@@ -313,7 +393,7 @@ class Home:
                     'Servers and other people’s accounts can never connect.')
             if not net['devices']:
                 note = f"No other device is signed in to Tailscale as {net['login']}."
-            self.devices.pack_start(label(note, 'about', wrap=True, max_width_chars=70), False, False, 6)
+            self.devices.pack_start(label(note, 'about', wrap=True, max_width_chars=40), False, False, 6)
             for child in self.devices.get_children():
                 child.show_all()  # show_all() on the box itself is a no-op: it is marked no-show-all
         self.devices.set_visible(bool(running and net))
@@ -322,9 +402,11 @@ class Home:
         self.update(self.app.tmux.sessions(), claude.sessions())
 
     def update(self, sessions, info):
-        """The computer, then the overview. The overview is rebuilt only when something in it changed."""
-        self.measure(self.app.monitor.snapshot())
+        """Once a second while Home is in front. The readings are set in place; the list of sessions
+        is rebuilt only when something in it changed."""
+        self.measure(self.app.monitor.snapshot(), self.app.tokens.rows(sessions, info))
         shown = {t.sid for t in self.app.tabs}
+        sessions = claude.order(sessions, info)
         facts = [(s['id'], s['name'], s['color'], int(s['clients'] or 0), s['id'] in shown,
                   claude.describe(s, info)[0], *claude.state(s, info)) for s in sessions]
         if facts == self.snapshot:
@@ -332,9 +414,11 @@ class Home:
         self.snapshot = facts
         kinds = [f[6] for f in facts]
         hidden = [s for s in sessions if s['id'] not in shown]
-        for name, n in (('Sessions', len(facts)), ('Working', kinds.count('working')),
-                        ('Idle', kinds.count('idle')), ('Shells', kinds.count('shell'))):
+        for name, n in (('Sessions', len(facts)), ('Waiting', kinds.count('waiting')),
+                        ('Working', kinds.count('working')), ('Idle', kinds.count('idle')),
+                        ('Shells', kinds.count('shell'))):
             self.numbers[name].set_text(str(n))
+        self.waiting.set_visible('waiting' in kinds)
         where = 'your tmux server' if self.app.socket == 'default' else f'tmux server “{self.app.socket}”'
         count = f"{len(facts)} session{'' if len(facts) == 1 else 's'}"
         self.summary.set_text(f'{count} on {where}' + (f' · {len(hidden)} not open in a tab' if hidden else ''))
@@ -355,8 +439,10 @@ class Home:
             row.pack_start(dot, False, False, 0)
             row.pack_start(words, True, True, 0)
             row.pack_start(label(side, 'about'), False, False, 0)
-            if not is_open:
-                row.pack_start(classes(Gtk.Label(label='hidden', valign=Gtk.Align.CENTER), 'tag'), False, False, 0)
+            for tag, wanted in (('needs you', kind == 'waiting'), ('hidden', not is_open)):
+                if wanted:
+                    row.pack_start(classes(Gtk.Label(label=tag, valign=Gtk.Align.CENTER), 'tag',
+                                           *(['alert'] if tag == 'needs you' else [])), False, False, 0)
             button = classes(Gtk.Button(relief=Gtk.ReliefStyle.NONE), 'session-row')
             button.add(row)
             button.set_tooltip_text(f"{s['title']} · tmux session {s['name']}")
@@ -365,14 +451,46 @@ class Home:
             end.set_tooltip_text('End this session')
             end.connect('clicked', lambda _b, s=s, text=text: self.app.end(s, text))
             line = Gtk.Box(spacing=4)
-            line.set_margin_end(6)
             line.pack_start(button, True, True, 0)
             line.pack_start(end, False, False, 0)
             self.rows.pack_start(line, False, False, 0)
         if not facts:
-            self.rows.pack_start(label('No sessions are running. Start one with New session.', 'about',
-                                       margin=12), False, False, 0)
+            self.rows.pack_start(label('No sessions are running. Start one with New session.', 'about'),
+                                 False, False, 0)
         self.rows.show_all()
+
+    def measure(self, facts, usage):
+        """The readings: the computer and its virtual machines, today's tokens, the containers."""
+        self.read.set_text(facts['summary'])
+        history = facts['history'] or [0]
+        bars = self.spark.get_children()
+        for bar, busy in zip(bars, [0] * (len(bars) - len(history)) + history):  # the newest on the right
+            bar.set_size_request(2, round(busy * SPARK_HEIGHT / 100))
+        paint(bars[-1], facts['meters'][0]['level'])
+        self.spark.set_tooltip_text(f'CPU over the last 2 minutes: between {min(history)}% and {max(history)}%')
+        self.meters.fill(facts['meters'] + facts['machines'],
+                         {len(facts['meters']): 'Virtual machines'} if facts['machines'] else None)
+
+        self.token_total.set_text(usage['total'] if usage['rows'] else 'none yet')
+        self.tokens.fill(usage['rows'])
+
+        found = facts['containers']
+        self.tiles['containers'].set_visible(bool(found))
+        if found:
+            self.containers_read.set_text(found['summary'])
+            trouble = [(c['name'], c['status']) for c in found['trouble']]
+            if trouble != getattr(self, 'troubled', None):
+                self.troubled = trouble
+                for child in self.trouble.get_children():
+                    child.destroy()
+                for name, status in trouble:
+                    row = Gtk.Box(spacing=8)
+                    row.pack_start(classes(Gtk.Box(valign=Gtk.Align.CENTER), 'dot', 'alert'), False, False, 0)
+                    row.pack_start(label(name, 'figure-name'), False, False, 0)
+                    row.pack_start(label(status, 'about'), False, False, 0)
+                    self.trouble.pack_start(row, False, False, 0)
+                self.trouble.show_all()
+            self.busiest.fill(found['busiest'])
 
     # Switches
 

@@ -72,10 +72,11 @@ async function refresh() {
   }
   if (response.status === 403) return location.reload(); // switched off: show why
   if (!response.ok) return;
-  const { computer, ...rest } = await response.json();
+  // The readings change every time; they are drawn in place, apart from the rest.
+  const { computer, usage, ...rest } = await response.json();
   state = rest;
   loaded = true;
-  renderComputer(computer);
+  renderReadings(computer, usage);
   render();
 }
 
@@ -129,13 +130,15 @@ function render() {
   $('summary').textContent = `${state.host} · ${sessions.length} session${sessions.length === 1 ? '' : 's'}`
     + (hiddenCount ? ` · ${hiddenCount} closed here` : '');
   $('stats').replaceChildren(...[
-    [sessions.length, 'Sessions'], [count('working'), 'Working'], [count('idle'), 'Idle'], [count('shell'), 'Shells'],
+    [sessions.length, 'Sessions'], [count('waiting'), 'Waiting'], [count('working'), 'Working'],
+    [count('idle'), 'Idle'], [count('shell'), 'Shells'],
   ].map(([n, label]) => {
-    const stat = el('div', 'stat');
+    const stat = el('div', 'stat' + (label === 'Waiting' && n ? ' alert' : ''));
     stat.append(el('b', '', String(n)), el('span', '', label));
     return stat;
   }));
-  $('sessions').replaceChildren(...(sessions.length ? sessions.map(row)
+  // The server ranks them: waiting for you, then at work, then the rest.
+  $('sessions').replaceChildren(...(sessions.length ? [...sessions].sort((a, b) => a.rank - b.rank).map(row)
     : [el('div', 'empty', loaded ? 'No sessions are running.' : 'Loading…')]));
 
   $('footnote').textContent = state.typing
@@ -143,41 +146,44 @@ function render() {
     : `This is ${state.device}. View only: to do more from here, switch on “Control from the browser” in Terminate on ${state.host}.`;
 }
 
-// The computer tile. It changes with every reading, so it is updated in place: the bars glide, and
-// nothing else on Home is redrawn for it.
-const SPARK = { width: 120, height: 30, points: 60 }; // keep in step with HISTORY in terminate_stats.py
-
-function renderComputer(computer) {
-  $('computer-name').textContent = state.host;
-  $('computer-read').textContent = computer.summary;
-  // The computer's own meters, then one row per virtual machine under a small heading.
-  const meters = $('meters');
-  const rows = [...computer.meters, ...computer.machines];
-  const names = rows.map((m) => m.name).join('|');
-  if (meters.dataset.names !== names) { // a different set of rows: build them afresh
-    meters.dataset.names = names;
-    meters.replaceChildren(...rows.map((m) => {
+// A list of meters: a name, a bar, a figure and a few words per row, with a small heading before
+// some rows. It is updated in place, so the bars glide and nothing else on Home is redrawn for it.
+function meterList(box, rows, headings = {}) {
+  const names = JSON.stringify([rows.map((m) => m.name), headings]);
+  if (box.dataset.names !== names) { // a different set of rows: build them afresh
+    box.dataset.names = names;
+    box.replaceChildren(...rows.flatMap((m, i) => {
       const node = el('div', 'meter');
       const track = el('span', 'track');
       track.setAttribute('role', 'meter');
       track.setAttribute('aria-label', m.name);
       track.append(el('span', 'fill'));
       node.append(el('span', 'name', m.name), track, el('b', 'figure'), el('span', 'detail'));
-      return node;
+      return headings[i] ? [el('div', 'group', headings[i]), node] : [node];
     }));
-    if (computer.machines.length) meters.children[computer.meters.length].before(el('div', 'group', 'Virtual machines'));
   }
-  meters.querySelectorAll('.meter').forEach((node, i) => {
+  box.querySelectorAll('.meter').forEach((node, i) => {
     const m = rows[i];
     const [, track, figure, detail] = node.children;
     node.className = `meter ${m.level}`;
     node.title = m.more;
+    if (m.color !== undefined) node.style.setProperty('--level', PALETTE[Number(m.color)] || '#8b8b96');
     track.setAttribute('aria-valuenow', m.percent);
-    track.setAttribute('aria-valuetext', `${m.percent}%, ${m.detail}`);
+    track.setAttribute('aria-valuetext', `${m.figure} ${m.detail}`);
     track.firstChild.style.width = `${m.percent}%`;
-    figure.textContent = `${m.percent}%`;
+    figure.textContent = m.figure;
     detail.textContent = m.detail;
   });
+}
+
+const SPARK = { width: 120, height: 30, points: 60 }; // keep in step with HISTORY in terminate_stats.py
+
+function renderReadings(computer, usage) {
+  $('computer-name').textContent = state.host;
+  $('computer-read').textContent = computer.summary;
+  // The computer's own meters, then one row per virtual machine under a small heading.
+  meterList($('meters'), [...computer.meters, ...computer.machines],
+    computer.machines.length ? { [computer.meters.length]: 'Virtual machines' } : {});
 
   // The newest reading sits at the right edge; the scale is always 0 to 100%.
   const { width, height, points } = SPARK;
@@ -192,6 +198,85 @@ function renderComputer(computer) {
   $('spark-dot').setAttribute('cy', lastY);
   $('spark').setAttribute('class', computer.meters[0].level);
   $('spark-title').textContent = `CPU over the last 2 minutes: between ${Math.min(...history)}% and ${Math.max(...history)}%`;
+
+  // What the sessions used today, the hungriest first.
+  $('tokens-total').textContent = usage.rows.length ? usage.total : '';
+  meterList($('tokens'), usage.rows);
+  if (!usage.rows.length && !$('tokens').firstChild) $('tokens').append(el('div', 'none', 'None used yet today.'));
+
+  // Containers, where there are any: the ones in trouble by name, then the busiest.
+  const { containers } = computer;
+  tile('containers').hidden = !containers;
+  if (containers) {
+    $('containers-read').textContent = containers.summary;
+    $('containers-trouble').replaceChildren(...containers.trouble.map((c) => {
+      const node = el('div', 'trouble');
+      node.append(el('span', 'dot'), el('span', '', c.name), el('span', '', c.status));
+      return node;
+    }));
+    meterList($('containers'), containers.busiest);
+  }
+}
+
+// Home's tiles sit in up to three columns, and a drag by the header moves one. Each browser keeps
+// its own arrangement: a list of tiles per column. With room for fewer columns, some share one.
+const TILES = [['computer', 'activity'], ['sessions'], ['containers']]; // where each tile starts
+const SHARED = { 3: [[0], [1], [2]], 2: [[0, 2], [1]], 1: [[0, 1, 2]] };
+const tile = (id) => document.querySelector(`[data-tile="${id}"]`);
+const columnCount = () => (innerWidth >= 1180 ? 3 : innerWidth >= 760 ? 2 : 1);
+let tiles = arrangement(store.get('terminate.tiles', TILES));
+
+function arrangement(saved) {
+  // Each known tile once; one that is new since the arrangement was saved takes its starting place.
+  const seen = new Set();
+  const columns = TILES.map((_, c) => (Array.isArray(saved?.[c]) ? saved[c] : [])
+    .filter((id) => TILES.flat().includes(id) && !seen.has(id) && seen.add(id)));
+  TILES.forEach((ids, c) => columns[c].push(...ids.filter((id) => !seen.has(id))));
+  return columns;
+}
+
+function placeTiles() {
+  const shared = SHARED[columnCount()];
+  $('grid').classList.toggle('one', shared.length === 1);
+  [...$('grid').children].forEach((column, i) => {
+    column.hidden = i >= shared.length;
+    if (!column.hidden) column.append(...shared[i].flatMap((c) => tiles[c]).map(tile));
+  });
+}
+
+function moveTile(event, node) {
+  const grid = $('grid');
+  drag(event, node, (ev) => {
+    grid.classList.add('moving');
+    // Into the column under the pointer (or the nearest), above the first tile whose middle is below it.
+    const columns = [...grid.children].filter((column) => !column.hidden);
+    const away = (column) => {
+      const box = column.getBoundingClientRect();
+      return Math.max(box.left - ev.clientX, ev.clientX - box.right, 0);
+    };
+    const column = columns.reduce((best, other) => (away(other) < away(best) ? other : best));
+    const below = [...column.children].find((other) => other !== node && !other.hidden
+      && ev.clientY < other.getBoundingClientRect().top + other.offsetHeight / 2);
+    if (below && below.previousElementSibling !== node) below.before(node);
+    else if (!below && column.lastElementChild !== node) column.append(node);
+  }, () => {
+    grid.classList.remove('moving');
+    // Read the new arrangement back. Tiles stay in their own column of the three; the moved one
+    // joins the column of the tile above it, or at the top of a column, of the one below.
+    const shared = SHARED[columnCount()];
+    const home = {};
+    tiles.forEach((ids, c) => ids.forEach((id) => { home[id] = c; }));
+    const next = TILES.map(() => []);
+    [...grid.children].slice(0, shared.length).forEach((column, i) => {
+      const ids = [...column.children].map((child) => child.dataset.tile);
+      ids.forEach((id, at) => {
+        if (id === node.dataset.tile) home[id] = home[ids[at - 1]] ?? home[ids[at + 1]] ?? shared[i][0];
+        next[home[id]].push(id);
+      });
+    });
+    tiles = next;
+    store.set('terminate.tiles', tiles);
+  });
 }
 
 // One pill in the strip: click opens, × closes it in this browser, drag moves it.
@@ -210,7 +295,7 @@ function pill(session) {
     if (event.target === close) closeTab(session);
     else go(session.id);
   });
-  node.addEventListener('pointerdown', (event) => startDrag(event, node));
+  node.addEventListener('pointerdown', (event) => movePill(event, node));
   return node;
 }
 
@@ -247,6 +332,7 @@ function row(session) {
   const words = el('span', 'words');
   words.append(el('span', 'name', session.text), el('span', 'about', session.about));
   open.append(el('span', 'dot'), words);
+  if (session.kind === 'waiting') open.append(el('span', 'tag alert', 'needs you'));
   if (isClosed(session)) open.append(el('span', 'tag', 'closed here'));
   open.append(el('span', 'chevron', '›'));
   open.onclick = () => go(session.id);
@@ -260,11 +346,11 @@ function row(session) {
   return node;
 }
 
-// Dragging a pill. A mouse drags at once; a finger holds first, so a swipe still scrolls the strip.
-function startDrag(event, node) {
+// Dragging, for pills and tiles alike. A mouse drags at once; a finger holds first, so a swipe still
+// scrolls. onMove places the node while it is held, onDrop keeps where it ended up.
+function drag(event, node, onMove, onDrop) {
   if (event.button !== 0 || event.target.classList.contains('close')) return;
-  const strip = $('tabs');
-  const startX = event.clientX;
+  const { clientX: startX, clientY: startY } = event;
   const touch = event.pointerType !== 'mouse';
   let active = false;
   let hold = null;
@@ -277,20 +363,13 @@ function startDrag(event, node) {
   };
   const move = (ev) => {
     if (!active) {
-      const moved = Math.abs(ev.clientX - startX);
+      const moved = Math.hypot(ev.clientX - startX, ev.clientY - startY);
       if (!touch && moved > 6) begin();
       else if (touch && moved > 8) clearTimeout(hold); // a swipe, not a hold
       if (!active) return;
     }
     ev.preventDefault();
-    for (const other of strip.children) {
-      if (other === node) continue;
-      const box = other.getBoundingClientRect();
-      const middle = box.left + box.width / 2;
-      const before = node.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING;
-      if (before && ev.clientX > middle) other.after(node);       // moved right past its neighbour
-      else if (!before && ev.clientX < middle) other.before(node); // moved left past it
-    }
+    onMove(ev);
   };
   const end = () => {
     clearTimeout(hold);
@@ -301,18 +380,34 @@ function startDrag(event, node) {
     if (!active) return;
     node.classList.remove('dragging');
     dragging = false;
-    const shown = [...strip.children].map((child) => child.dataset.key);
-    order = [...shown, ...order.filter((k) => !shown.includes(k))];
-    saveArrangement();
+    onDrop();
     setTimeout(() => { delete node.dataset.dragged; drawn = ''; render(); }, 0);
   };
-  const still = (ev) => { if (active) ev.preventDefault(); }; // keep the page from scrolling under a held pill
+  const still = (ev) => { if (active) ev.preventDefault(); }; // keep the page from scrolling under a held node
 
   if (touch) hold = setTimeout(begin, 350);
   window.addEventListener('pointermove', move, { passive: false });
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
   node.addEventListener('touchmove', still, { passive: false });
+}
+
+function movePill(event, node) {
+  const strip = $('tabs');
+  drag(event, node, (ev) => {
+    for (const other of strip.children) {
+      if (other === node) continue;
+      const box = other.getBoundingClientRect();
+      const middle = box.left + box.width / 2;
+      const before = node.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING;
+      if (before && ev.clientX > middle) other.after(node);       // moved right past its neighbour
+      else if (!before && ev.clientX < middle) other.before(node); // moved left past it
+    }
+  }, () => {
+    const shown = [...strip.children].map((child) => child.dataset.key);
+    order = [...shown, ...order.filter((k) => !shown.includes(k))];
+    saveArrangement();
+  });
 }
 
 // Moving between Home and a session. The address carries the session, so Back and reload work.
@@ -480,7 +575,11 @@ $('keys').addEventListener('click', (event) => {
   }
 });
 
+for (const grip of document.querySelectorAll('.grip')) {
+  grip.addEventListener('pointerdown', (event) => moveTile(event, grip.closest('.tile')));
+}
+placeTiles();
 window.addEventListener('hashchange', route);
-window.addEventListener('resize', layout);
+window.addEventListener('resize', () => { layout(); if (!dragging) placeTiles(); });
 setInterval(refresh, 3000);
 refresh().then(route);

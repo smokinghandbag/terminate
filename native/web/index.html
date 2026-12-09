@@ -19,15 +19,16 @@
   <p id="flash" role="status" hidden></p>
 
   <main id="home">
-    <div class="column">
-      <div class="heading">
-        <h1>Terminate</h1>
-        <p id="summary"></p>
-      </div>
-      <div class="tiles">
-        <section id="computer" class="card tile" aria-label="This computer">
-          <header>
-            <div class="words"><b id="computer-name"></b><span id="computer-read"></span></div>
+    <div class="heading">
+      <h1>Terminate</h1>
+      <p id="summary"></p>
+    </div>
+    <!-- Up to three columns of tiles. app.js puts each tile in its column and lets a drag move it. -->
+    <div id="grid">
+      <div class="col">
+        <section class="card tile" data-tile="computer" aria-label="This computer">
+          <header class="grip">
+            <div class="words"><h2 id="computer-name"></h2><span id="computer-read"></span></div>
             <figure>
               <svg id="spark" width="120" height="30" viewBox="0 0 120 30" role="img">
                 <title id="spark-title"></title>
@@ -36,15 +37,28 @@
               <figcaption>CPU · last 2 min</figcaption>
             </figure>
           </header>
-          <div id="meters"></div>
+          <div id="meters" class="meters"></div>
         </section>
-        <section id="stats" class="card tile" aria-label="Sessions"></section>
+        <section class="card tile" data-tile="activity" aria-label="Activity">
+          <header class="grip"><div class="words"><h2>Activity</h2></div></header>
+          <div id="stats"></div>
+          <h3>Tokens today <b id="tokens-total"></b></h3>
+          <div id="tokens" class="meters"></div>
+        </section>
+        <section class="card tile" data-tile="sessions" aria-label="Sessions">
+          <header class="grip"><div class="words"><h2>Sessions</h2><span>The ones waiting for you first, then the ones at work</span></div></header>
+          <div id="sessions"></div>
+        </section>
+        <section class="card tile" data-tile="containers" aria-label="Containers" hidden>
+          <header class="grip"><div class="words"><h2>Containers</h2><span id="containers-read"></span></div></header>
+          <div id="containers-trouble"></div>
+          <div id="containers" class="meters"></div>
+        </section>
       </div>
-      <section class="card">
-        <div id="sessions"></div>
-      </section>
-      <p id="footnote"></p>
+      <div class="col"></div>
+      <div class="col"></div>
     </div>
+    <p id="footnote"></p>
   </main>
 
   <main id="terminal" hidden>

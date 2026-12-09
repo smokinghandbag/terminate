@@ -96,28 +96,45 @@ button.pill.home { --c: var(--text); padding: 6px 14px; }
 }
 .badge.typing { border-color: var(--amber); color: var(--amber); }
 
-/* Home */
-#home { flex: 1; overflow-y: auto; padding: 22px 14px calc(28px + env(safe-area-inset-bottom)); }
-.column { max-width: 44rem; margin: 0 auto; }
-.heading h1 { margin: 0; font-size: 26px; letter-spacing: -0.01em; }
-.heading p { margin: 2px 0 18px; color: var(--muted); }
+/* Home: a heading, then up to three columns of tiles. */
+#home { flex: 1; overflow-y: auto; padding: 20px 14px calc(28px + env(safe-area-inset-bottom)); }
+.heading, #grid, #footnote { max-width: 105rem; margin-left: auto; margin-right: auto; }
+.heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 14px; }
+.heading h1 { margin: 0; font-size: 24px; letter-spacing: -0.01em; }
+.heading p { margin: 0; color: var(--muted); }
+#grid { display: flex; align-items: stretch; gap: 12px; }
+#grid.one { max-width: 44rem; }
+.col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+#grid.moving .col { outline: 1px dashed var(--line); outline-offset: 5px; border-radius: 16px; }
 
 .card { background: var(--card); border-radius: 16px; padding: 6px; }
-.tiles { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 5fr); gap: 12px; margin-bottom: 12px; }
 .tile { padding: 14px 16px; }
-#stats { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 8px; align-content: center; }
-.stat b { display: block; font-size: 28px; line-height: 1.1; }
+.tile.dragging { opacity: 0.75; box-shadow: 0 0 0 2px var(--text); }
+/* A tile is moved by its header. The six dots at its end say so. */
+.grip { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.grip::after {
+  content: ""; flex: none; width: 9px; height: 15px; margin-top: 3px; opacity: 0.3;
+  background: radial-gradient(circle, currentColor 1.1px, transparent 1.5px) 0 0 / 5px 5px;
+}
+.grip:hover::after { opacity: 0.8; }
+.dragging .grip { cursor: grabbing; }
+.grip .words { flex: 1; min-width: 0; }
+.grip h2, .grip .words span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grip h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.grip .words span { color: var(--muted); font-size: 13px; }
+.tile h3 { margin: 16px 0 10px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; font-weight: 400; }
+.tile h3 b { margin-left: 6px; color: var(--text); font-size: 15px; font-weight: 600; }
+
+#stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.stat b { display: block; font-size: 26px; line-height: 1.1; }
 .stat span { color: var(--muted); font-size: 13px; }
+.stat.alert span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--amber); }
 
 /* The computer: a line of words, the CPU's last two minutes, and one meter per row. A meter is blue
-   until it runs high (amber), then nearly full (red); its track is a faint step of the same colour. */
-#computer header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; }
-#computer .words { flex: 1; min-width: 0; }
-#computer .words b, #computer .words span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#computer .words b { font-weight: 600; }
-#computer .words span { color: var(--muted); font-size: 13px; }
-#computer figure { flex: none; margin: 0; }
-#computer figcaption { color: var(--muted); font-size: 11px; text-align: right; }
+   until it runs high (amber), then nearly full (red); its track is a faint step of the same colour.
+   Other tiles list meters the same way, in a session's own colour. */
+.tile figure { flex: none; margin: 0; }
+.tile figcaption { color: var(--muted); font-size: 11px; text-align: right; }
 #spark, .meter { --level: #7aa2f7; }
 #spark.high, .meter.high { --level: var(--amber); }
 #spark.full, .meter.full { --level: #f7768e; }
@@ -125,20 +142,21 @@ button.pill.home { --c: var(--text); padding: 6px 14px; }
 #spark-line { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 #spark-area { fill: var(--muted); opacity: 0.14; }
 #spark-dot { fill: var(--level); }
-#meters { display: grid; grid-template-columns: minmax(0, auto) minmax(2.5rem, 1fr) auto minmax(0, auto); gap: 8px 10px; font-size: 13px; }
+.meters { display: grid; grid-template-columns: minmax(0, auto) minmax(2.5rem, 1fr) auto minmax(0, auto); gap: 8px 10px; font-size: 13px; }
+.meters .group { grid-column: 1 / -1; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.meters .none { grid-column: 1 / -1; color: var(--muted); }
 .meter { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: center; }
-#meters .group { grid-column: 1 / -1; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .meter .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .meter .track { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--level) 18%, transparent); overflow: hidden; }
 .meter .fill { display: block; height: 100%; border-radius: 999px; background: var(--level); transition: width 0.6s ease; }
 .meter .figure { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 .meter .detail { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 600px) {
-  .tiles { grid-template-columns: minmax(0, 1fr); }
-  #stats { grid-template-columns: repeat(4, 1fr); }
-  .stat b { font-size: 24px; }
-}
+.trouble { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+.trouble .dot { background: var(--amber); }
+.trouble span:last-child { color: var(--muted); }
 
+.tile[data-tile="sessions"] { padding: 6px; }
+.tile[data-tile="sessions"] .grip { margin: 8px 10px 6px; }
 .session {
   --c: var(--muted);
   display: flex;
@@ -163,6 +181,8 @@ button.pill.home { --c: var(--text); padding: 6px 14px; }
 .session > .words { padding: 12px 4px; }
 .dot { flex: none; width: 11px; height: 11px; border-radius: 50%; background: var(--c, var(--muted)); }
 .session.working .dot { box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 28%, transparent); }
+.session.waiting .dot { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--amber); }
+.tag.alert { background: none; border: 1px solid var(--amber); color: var(--amber); }
 .session .name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session .about { display: block; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session .words { flex: 1; min-width: 0; }
@@ -176,7 +196,7 @@ button.pill.home { --c: var(--text); padding: 6px 14px; }
 .danger { background: #f7768e; color: var(--ink); font-weight: 600; }
 .danger:hover { background: #ff8fa3; }
 .empty { padding: 14px 12px; color: var(--muted); border-top: 1px solid var(--line); }
-#footnote { margin: 14px 4px 0; color: var(--muted); font-size: 13px; }
+#footnote { margin-top: 14px; padding: 0 4px; color: var(--muted); font-size: 13px; }
 
 /* Terminal */
 #terminal { flex: 1; min-height: 0; display: flex; flex-direction: column; }

@@ -1,10 +1,11 @@
-"""How hard this computer is working, and the virtual machines on it, for both Home screens. Reads
-only what the kernel publishes under /proc and /sys: nothing is asked of a virtual machine itself.
-No GTK imports."""
+"""How hard this computer is working, and the virtual machines and containers on it, for both Home
+screens. Reads what the kernel publishes under /proc and /sys: nothing is asked of a virtual machine
+or a container itself. Only the containers' names and health come from Docker. No GTK imports."""
 import collections
 import glob
 import os
 import re
+import subprocess
 import threading
 import time
 
@@ -18,7 +19,10 @@ LIMITS = {'CPU': (75, 90), 'GPU': (75, 90), 'Memory': (80, 92), 'Swap': (90, 101
 WORDS = ((10, 'Quiet'), (35, 'Light work'), (70, 'Busy'), (90, 'Working hard'), (101, 'Flat out'))
 CPU_SENSORS = ('k10temp', 'zenpower', 'coretemp')
 # libvirt keeps each running virtual machine in a control group of its own, which says what it uses.
+# Docker does the same for each container.
 MACHINES = '/sys/fs/cgroup/machine.slice/machine-qemu*.scope'
+CONTAINERS = '/sys/fs/cgroup/system.slice/docker-*.scope'
+BUSIEST = 4  # containers listed
 
 
 def text(path):
@@ -82,7 +86,7 @@ def meter(name, part, whole, detail, more='', kind=None):
     """One row: how much of a whole is in use, a few words beside it, and more for whoever points.
     Its kind (its name, unless given) decides where it turns amber and red."""
     percent = min(100, max(0, round(100 * part / whole))) if whole else 0
-    return {'name': name, 'percent': percent, 'detail': detail, 'more': more,
+    return {'name': name, 'percent': percent, 'figure': f'{percent}%', 'detail': detail, 'more': more,
             'level': level(kind or name, percent)}
 
 
@@ -108,6 +112,12 @@ def gpus():
     return found
 
 
+def held(scope):
+    """Bytes of this computer's memory a control group holds, leaving out files it merely has cached."""
+    stat = dict(line.split() for line in text(f'{scope}/memory.stat').splitlines() if len(line.split()) == 2)
+    return max(0, (number(f'{scope}/memory.current') or 0) - int(stat.get('inactive_file', 0)))
+
+
 def machine_name(scope):
     r"""'os-staging' from '…/machine-qemu\x2d1\x2dos\x2dstaging.scope': systemd spells '-' as \x2d."""
     plain = re.sub(r'\\x([0-9a-f]{2})', lambda m: chr(int(m[1], 16)), os.path.basename(scope))
@@ -121,7 +131,9 @@ class Monitor:
         self.lock = threading.Lock()
         self.history = collections.deque(maxlen=HISTORY)
         self.last, self.at = None, 0
-        self.machines = {}  # control group of a virtual machine: (CPU time used, when, percent, cores)
+        self.groups = {}   # control group of a virtual machine or container: (CPU time used, when, rate)
+        self.docker = {}   # container id: (name, status), as Docker tells it
+        self.asked = None  # when Docker was last asked
         self.sample(0)
         time.sleep(0.05)  # long enough for a first reading, so there is one from the start
         self.sample(0)
@@ -138,28 +150,45 @@ class Monitor:
                 self.history.append(busy)
             self.last, self.at = times, now
 
-            # A virtual machine's work is the CPU time its control group used, against its own cores.
-            machines = {}
-            for scope in glob.glob(MACHINES):
-                used = first_number(f'{scope}/cpu.stat')  # microseconds
-                if used is None:
-                    continue
-                cores = len(glob.glob(glob.escape(scope) + '/libvirt/vcpu*')) or 1
-                before = self.machines.get(scope)
-                busy = (used - before[0]) / ((now - before[1]) * 10000 * cores) if before else 0
-                machines[scope] = (used, now, busy, cores)
-            self.machines = machines
+            # What a virtual machine or a container does is the CPU time its control group used:
+            # a rate of 1,000,000 microseconds a second is one core kept busy.
+            groups = {}
+            for scope in glob.glob(MACHINES) + glob.glob(CONTAINERS):
+                used = first_number(f'{scope}/cpu.stat')
+                if used is not None:
+                    before = self.groups.get(scope)
+                    groups[scope] = (used, now, (used - before[0]) / (now - before[1]) if before else 0)
+            self.groups = groups
 
-    def watch(self):
-        """For a thread of its own, where nothing else keeps time."""
+    def name_containers(self):
+        """The kernel knows a container only by its long id: ask Docker for names and health, now and
+        then, and sooner when a container has appeared that has no name yet."""
+        ids = [os.path.basename(scope)[7:-6] for scope in self.groups if os.path.basename(scope).startswith('docker-')]
+        every = 30 if all(cid in self.docker for cid in ids) else 4
+        if not ids or (self.asked and time.monotonic() - self.asked < every):
+            return
+        self.asked = time.monotonic()
+        try:
+            listed = subprocess.run(['docker', 'ps', '--no-trunc', '--format', '{{.ID}}\t{{.Names}}\t{{.Status}}'],
+                                    capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            return
+        docker = dict((line.split('\t')[0], line.split('\t')[1:]) for line in listed.splitlines()
+                      if line.count('\t') == 2)
+        with self.lock:
+            self.docker = docker
+
+    def watch(self, *also):
+        """For a thread of its own: keeps the readings fresh, and whatever else is handed in."""
         while True:
-            self.sample()
+            for job in (self.sample, self.name_containers) + also:
+                job()
             time.sleep(INTERVAL)
 
     def snapshot(self):
         """What a Home screen draws: a line of words, the CPU's last two minutes, and the meters."""
         with self.lock:
-            history, running = list(self.history), dict(self.machines)
+            history, groups, docker = list(self.history), dict(self.groups), self.docker
         load = text('/proc/loadavg').split()[0]
         meters = [meter('CPU', history[-1] if history else 0, 100, degrees(cpu_temperature()),
                         f'{os.cpu_count()} threads · load {load} over the last minute')]
@@ -189,11 +218,32 @@ class Monitor:
         # One row per virtual machine: how busy its own cores are, and how much of this computer's
         # memory it holds. What is free inside it, only the machine itself knows.
         machines = []
-        for scope in sorted(running, key=machine_name):
-            _used, _at, busy, cores = running[scope]
-            held = gb(first_number(f'{scope}/memory.stat') or 0)
+        for scope in sorted((g for g in groups if os.path.basename(g).startswith('machine-')), key=machine_name):
+            cores = len(glob.glob(glob.escape(scope) + '/libvirt/vcpu*')) or 1
+            plural = '' if cores == 1 else 's'
+            memory_held = gb(held(scope))
             machines.append(meter(
-                machine_name(scope), busy, 100, f"{cores} core{'' if cores == 1 else 's'} · {held} GB",
-                f"A virtual machine on this computer: how busy its {cores} processor core"
-                f"{'' if cores == 1 else 's'} are. It holds {held} GB of this computer's memory.", 'CPU'))
-        return {'summary': ' · '.join(words), 'history': history, 'meters': meters, 'machines': machines}
+                machine_name(scope), groups[scope][2], 1e6 * cores, f'{cores} core{plural} · {memory_held} GB',
+                f'A virtual machine on this computer: how busy its {cores} processor core{plural} are. '
+                f"It holds {memory_held} GB of this computer's memory.", 'CPU'))
+        return {'summary': ' · '.join(words), 'history': history, 'meters': meters, 'machines': machines,
+                'containers': containers(groups, docker)}
+
+
+def containers(groups, docker):
+    """The Docker containers: how many run and the memory they hold together, which are in trouble,
+    and the few working hardest (their share of the whole computer's CPU; among equals, the ones
+    holding the most memory). None when there are none."""
+    found = [(round(rate / (os.cpu_count() or 1) / 10000), held(scope), os.path.basename(scope)[7:-6])
+             for scope, (_used, _at, rate) in groups.items() if os.path.basename(scope).startswith('docker-')]
+    if not found:
+        return None
+    trouble = [{'name': name, 'status': status} for name, status in docker.values()
+               if 'unhealthy' in status or not status.startswith('Up') or 'Paused' in status]
+    rows = [meter((docker.get(cid) or [cid[:12]])[0], busy, 100, f'{gb(memory_held)} GB',
+                  f"A container: its share of this computer's processor. It holds {gb(memory_held)} GB of memory.",
+                  'CPU')
+            for busy, memory_held, cid in sorted(found, reverse=True)[:BUSIEST]]
+    words = [f'{len(found)} running', f'holding {gb(sum(f[1] for f in found))} GB']
+    return {'summary': ' · '.join(words + ([f'{len(trouble)} in trouble'] if trouble else [])),
+            'trouble': trouble, 'busiest': rows}
