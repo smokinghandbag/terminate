@@ -319,6 +319,25 @@ class ServerTest(unittest.TestCase):
         state = json.loads(self.get('/api/state')[1])
         self.assertTrue(all(s['created'].isdigit() for s in state['sessions']))
 
+        # The starter command: set from here only with control on, typed into what + opens.
+        self.assertEqual(self.post('/api/starter', {'command': 7, 'run': False})[0], 400)
+        self.assertEqual(self.post('/api/starter', {'command': 'echo web-$((6*7))\n', 'run': True}),
+                         (200, {'command': 'echo web-$((6*7))', 'run': True}))
+        self.assertEqual(json.loads(self.get('/api/state')[1])['starter'], {'command': 'echo web-$((6*7))', 'run': True})
+        started, plain = self.post('/api/sessions')[1]['id'], self.post('/api/sessions', {'plain': True})[1]['id']
+        deadline = time.time() + 5
+        while 'web-42' not in raw('capture-pane', '-p', '-t', started) and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertIn('web-42', raw('capture-pane', '-p', '-t', started))
+        self.assertNotIn('web-', raw('capture-pane', '-p', '-t', plain))  # a plain shell stays plain
+        for sid in (started, plain):
+            self.post('/api/sessions/end', {'id': sid})
+        self.typing(False)
+        self.assertEqual(self.post('/api/starter', {'command': 'rm -rf ~', 'run': True}), (403, {'error': 'watch-only'}))
+        self.assertEqual(config.starter()['command'], 'echo web-$((6*7))')  # a watching browser changed nothing
+        self.typing(True)
+        config.set_starter('', False)
+
         self.assertEqual(self.post('/api/sessions/end', {'id': '$999'}), (404, {'error': 'no-session'}))
         self.assertEqual(self.post('/api/sessions/end', {'id': f"{made['id']}; kill-server"})[0], 404)
         self.assertEqual(self.post('/api/sessions/end', {'id': made['id']}), (200, {'ended': made['id']}))

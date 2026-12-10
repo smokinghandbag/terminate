@@ -141,6 +141,15 @@ function render() {
   $('sessions').replaceChildren(...(sessions.length ? [...sessions].sort((a, b) => a.rank - b.rank).map(row)
     : [el('div', 'empty', loaded ? 'No sessions are running.' : 'Loading…')]));
 
+  // The starter command: shown to all, changed only with control on. Never overwritten mid-typing.
+  if (state.starter) {
+    if (document.activeElement !== $('starter-command')) $('starter-command').value = state.starter.command;
+    $('starter-run').checked = state.starter.run;
+    $('starter-command').disabled = $('starter-run').disabled = !state.typing;
+    $('plain').hidden = !state.typing;
+    $('starter-note').lastElementChild.textContent = state.typing ? '' : 'Switch control on to change this.';
+  }
+
   $('footnote').textContent = state.typing
     ? `This is ${state.device}. Control is on: you can type, open terminals and end sessions from here.`
     : `This is ${state.device}. View only: to do more from here, switch on “Control from the browser” in Terminate on ${state.host}.`;
@@ -220,7 +229,7 @@ function renderReadings(computer, usage) {
 
 // Home's tiles sit in up to three columns, and a drag by the header moves one. Each browser keeps
 // its own arrangement: a list of tiles per column. With room for fewer columns, some share one.
-const TILES = [['computer', 'activity'], ['sessions'], ['containers']]; // where each tile starts
+const TILES = [['computer', 'activity'], ['sessions'], ['containers', 'starter']]; // where each tile starts
 const SHARED = { 3: [[0], [1], [2]], 2: [[0, 2], [1]], 1: [[0, 1, 2]] };
 const tile = (id) => document.querySelector(`[data-tile="${id}"]`);
 const columnCount = () => (innerWidth >= 1180 ? 3 : innerWidth >= 760 ? 2 : 1);
@@ -562,6 +571,17 @@ $('fit').onclick = () => { fontChoice = null; layout(); };
 $('home-button').onclick = () => go(null);
 $('new').onclick = async () => {
   const made = await change('/api/sessions');
+  if (made) {
+    await refresh();
+    go(made.id);
+  }
+};
+const saveStarter = () => change('/api/starter', { command: $('starter-command').value, run: $('starter-run').checked }).then(refresh);
+$('starter-command').onchange = saveStarter; // on Enter, or on leaving the field
+$('starter-command').onkeydown = (event) => { if (event.key === 'Enter') event.target.blur(); };
+$('starter-run').onchange = saveStarter;
+$('plain').onclick = async () => {
+  const made = await change('/api/sessions', { plain: true });
   if (made) {
     await refresh();
     go(made.id);

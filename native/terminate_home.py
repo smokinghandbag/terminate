@@ -14,7 +14,7 @@ import terminate_stats as stats  # noqa: E402
 SPARK_HEIGHT = 30  # pixels for 100% of the CPU
 # Where each tile starts, a list per column; with room for fewer columns, some share one. The window
 # is at least so wide: so many columns. Keep in step with TILES and SHARED in web/app.js.
-TILES = [['computer', 'activity'], ['sessions'], ['containers', 'options', 'shortcuts']]
+TILES = [['computer', 'activity'], ['sessions'], ['containers', 'starter', 'options', 'shortcuts']]
 SHARED = {3: [[0], [1], [2]], 2: [[0, 2], [1]], 1: [[0, 1, 2]]}
 WIDTHS = ((1180, 3), (760, 2), (0, 1))
 MOVE = [Gtk.TargetEntry.new('terminate-tile', Gtk.TargetFlags.SAME_APP, 0)]
@@ -115,7 +115,8 @@ class Home:
             grid.pack_start(box, True, True, 0)
         body.pack_start(grid, False, False, 0)
         self.tiles = {'computer': self.computer(), 'activity': self.activity(), 'sessions': self.overview(),
-                      'containers': self.containers(), 'options': self.options(), 'shortcuts': self.shortcuts()}
+                      'containers': self.containers(), 'starter': self.starter(), 'options': self.options(),
+                      'shortcuts': self.shortcuts()}
         self.layout = config.tiles(config.load().get('tiles'), TILES)
         self.shown = 0  # columns on screen; set when the window's width is known
         self.page.connect('size-allocate', self.fit)
@@ -266,6 +267,29 @@ class Home:
             child.show_all()
         return card
 
+    def starter(self):
+        """What a new session starts with: a command typed at its prompt, and whether it is run."""
+        card, _about = self.tile('starter', 'New sessions', 'What a session you open with + starts with')
+        card.set_spacing(14)
+        field = column(6)
+        field.pack_start(label('Starter command', 'option-title'), False, False, 0)
+        self.command = classes(Gtk.Entry(placeholder_text='Nothing: a plain shell', max_length=500), 'command')
+        self.command.connect('activate', self.on_starter)
+        self.command.connect('focus-out-event', self.on_starter)
+        field.pack_start(self.command, False, False, 0)
+        field.pack_start(label('Typed into every session you open with +, here or in the browser.', 'about',
+                               wrap=True, max_width_chars=40), False, False, 0)
+        card.pack_start(field, False, False, 0)
+        self.run_starter = Gtk.Switch()
+        self.run_starter.connect('notify::active', self.on_starter)
+        card.pack_start(self.option('Run it straight away', 'Off: it waits at the prompt for you to press Enter.',
+                                    self.run_starter)[0], False, False, 0)
+        plain = classes(Gtk.Button(label='Open'), 'quiet')
+        plain.connect('clicked', lambda *_: self.app.new_tab(plain=True))
+        card.pack_start(self.option('A plain shell', 'Open one session without the starter command.', plain)[0],
+                        False, False, 0)
+        return card
+
     def option(self, title, about, control):
         """One row of the options card: words on the left, its control on the right."""
         row = Gtk.Box(spacing=16)
@@ -370,6 +394,10 @@ class Home:
         (self.typing_row.get_style_context().remove_class if running
          else self.typing_row.get_style_context().add_class)('off')
         self.autostart.set_active(config.autostart_enabled())
+        starter = config.starter()
+        if not self.command.is_focus():  # not while it is being typed in
+            self.command.set_text(starter['command'])
+        self.run_starter.set_active(starter['run'])
         self.size.set_text(f'{round(self.app.scale * 100)}%')
 
         for child in self.devices.get_children():
@@ -506,6 +534,11 @@ class Home:
             return False
 
         GLib.timeout_add(400, settled)
+
+    def on_starter(self, *_):
+        if not self.loading:
+            config.set_starter(self.command.get_text(), self.run_starter.get_active())
+        return False  # let the entry lose focus as usual
 
     def on_typing(self, switch, _param):
         if not self.loading:

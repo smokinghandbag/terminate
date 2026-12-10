@@ -65,6 +65,10 @@ notebook > stack {{ background: {BG}; }}
 .home, .home viewport {{ background: {BG}; }}
 .home-title {{ font-size: 24px; font-weight: 700; color: {FG}; }}
 .grip {{ color: {MUTED}; opacity: 0.6; }}
+.command {{
+  font-family: monospace; color: {FG}; caret-color: {FG}; background: {BG}; background-image: none;
+  border: 1px solid alpha({FG}, 0.14); border-radius: 10px; box-shadow: none; padding: 6px 10px; }}
+.command:focus {{ border-color: {LEVELS['']}; }}
 .about {{ color: {MUTED}; font-size: 13px; }}
 .card {{ background: {CARD}; border-radius: 16px; padding: 6px; }}
 .tile {{ padding: 14px 16px; }}
@@ -295,8 +299,10 @@ class App:
         tab.term.show()
         return n
 
-    def new_tab(self):
-        sid = self.tmux.create()
+    def new_tab(self, plain=False):
+        """A new session in a new tab, started with the starter command unless a plain shell is asked for."""
+        starter = {} if plain else config.starter()
+        sid = self.tmux.create(starter.get('command', ''), starter.get('run', False))
         s = next(s for s in self.tmux.sessions() if s['id'] == sid)
         self.book.set_current_page(self.add(s))
 

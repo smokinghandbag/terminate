@@ -2,6 +2,8 @@
 import os
 import shutil
 import subprocess
+import threading
+import time
 
 # Apps started from a launcher can get a minimal PATH.
 BIN = shutil.which('tmux') or next(
@@ -57,13 +59,29 @@ class Tmux:
             result.append(s)
         return sorted(result, key=lambda s: int(s['id'][1:]))
 
-    def create(self):
+    def create(self, command='', run=False):
+        """A new session, by its id. A command is typed at its prompt, and run if asked."""
         sid = self.run('new-session', '-d', '-P', '-F', '#{session_id}', '-c', os.path.expanduser('~'))
         args = []
         for name, value in OPTIONS.items():
             args += ['set', '-t', sid, name, value, ';']
         self.run(*args)
+        if command:  # in its own time: the shell has yet to start, and the caller should not wait for it
+            threading.Thread(target=self.type, args=(sid, command, run), daemon=True).start()
         return sid
+
+    def type(self, sid, text, enter=False, patience=3):
+        """Type into a session as if at its keyboard, once its shell has drawn a prompt: typed
+        sooner, the text would show twice. With `enter`, press Enter after it."""
+        try:
+            deadline = time.monotonic() + patience
+            while time.monotonic() < deadline and not self.run('capture-pane', '-p', '-t', sid):
+                time.sleep(0.1)
+            self.run('send-keys', '-t', sid, '-l', '--', literal(text))
+            if enter:
+                self.run('send-keys', '-t', sid, 'Enter')
+        except subprocess.CalledProcessError:
+            pass  # the session ended first
 
     def running(self):
         """Is the tmux server up? Starting it is left to the desktop: a server started from a

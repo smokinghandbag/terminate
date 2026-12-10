@@ -71,6 +71,10 @@ down or into another column; the arrangement is kept (`tiles` in
   good.
 - **Containers**, where Docker runs any: how many, the memory they hold, any
   that are unhealthy or restarting by name, and the few working hardest.
+- **New sessions**: a starter command, typed at the prompt of every session
+  you open with + (here or in the browser). It waits there for Enter, unless
+  "Run it straight away" is on. "A plain shell" opens one session without it.
+  Sessions started outside Terminate are left alone.
 - **Options** (remote view, control from the browser, open at login, text
   size) and **Shortcuts**.
 
@@ -94,7 +98,8 @@ Home → **Remote view** starts a small web server (`terminate_web.py`, a system
 user service, so it runs with the app closed and after a reboot) that shows the
 same tabs in a browser on your other devices. Its Home page has the same
 tiles (all but Options and Shortcuts), and each browser keeps its own
-arrangement of them.
+arrangement of them. The starter command shows there too; a browser can
+change it only while control is on.
 
 Who can open it:
 

@@ -85,6 +85,20 @@ class TailscaleTest(unittest.TestCase):
         self.assertEqual([d['id'] for d in net['devices']], ['nA'])
 
 
+class StarterTest(unittest.TestCase):
+    def test_the_starter_command_is_one_typeable_line(self):
+        self.assertEqual(config.starter(), {'command': '', 'run': False})
+        self.assertEqual(config.set_starter('  claude --resume\nrm -rf x\t\x1b[A ', True),
+                         {'command': 'claude --resume rm -rf x  [A', 'run': True})  # a newline would press Enter
+        self.assertEqual(config.starter(), {'command': 'claude --resume rm -rf x  [A', 'run': True})
+        self.assertEqual(len(config.set_starter('x' * 2000, 'yes')['command']), 500)
+        self.assertIs(config.starter()['run'], False)  # only a plain yes switches running on
+        settings = config.load()
+        settings['starter'] = 'nonsense'
+        config.save(settings)
+        self.assertEqual(config.starter(), {'command': '', 'run': False})
+
+
 class TilesTest(unittest.TestCase):
     START = [['computer', 'activity'], ['sessions'], ['containers']]
     THREE, TWO, ONE = [[0], [1], [2]], [[0, 2], [1]], [[0, 1, 2]]  # which columns share one on screen

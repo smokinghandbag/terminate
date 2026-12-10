@@ -14,6 +14,7 @@ AUTOSTART_PATH = os.path.join(CONFIG_HOME, 'autostart', 'terminate.desktop')
 DEFAULTS = {
     'scale': 1.0,  # text size in the desktop app
     'tiles': [],   # the desktop Home's tiles, a list per column; empty: where they start
+    'starter': {'command': '', 'run': False},  # typed into each new session; run: Enter is pressed too
     'remote': {
         'port': 3017,
         'typing': False,  # off: browsers can only watch. On: they type, open terminals, end sessions
@@ -52,6 +53,26 @@ def move_tile(columns, shared, tile, to, before=None):
         for name in names:
             after[home[name]].append(name)
     return after
+
+
+def one_line(text):
+    """Text a keyboard could type on one line: no control characters (a newline would press Enter),
+    and not endless."""
+    return ''.join(ch if ch.isprintable() else ' ' for ch in str(text)).strip()[:500]
+
+
+def starter():
+    """What Terminate types into each session it opens: {'command', 'run'}."""
+    saved = load().get('starter')
+    saved = saved if isinstance(saved, dict) else {}
+    return {'command': one_line(saved.get('command') or ''), 'run': saved.get('run') is True}
+
+
+def set_starter(command, run):
+    settings = load()
+    settings['starter'] = {'command': one_line(command), 'run': run is True}
+    save(settings)
+    return settings['starter']
 
 
 def load():

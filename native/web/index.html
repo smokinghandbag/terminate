@@ -56,6 +56,23 @@
           <div id="containers-trouble"></div>
           <div id="containers" class="meters"></div>
         </section>
+        <section class="card tile" data-tile="starter" aria-label="New sessions">
+          <header class="grip"><div class="words"><h2>New sessions</h2><span>What a session you open with + starts with</span></div></header>
+          <label class="field">
+            <b>Starter command</b>
+            <input id="starter-command" type="text" maxlength="500" placeholder="Nothing: a plain shell"
+                   spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off">
+            <span>Typed into every session you open with +, here or in Terminate on the computer.</span>
+          </label>
+          <label class="choice">
+            <input id="starter-run" type="checkbox">
+            <span><b>Run it straight away</b><span>Off: it waits at the prompt for you to press Enter.</span></span>
+          </label>
+          <p id="starter-note">
+            <button type="button" id="plain" class="quiet">Open a plain shell</button>
+            <span></span>
+          </p>
+        </section>
       </div>
       <div class="col"></div>
       <div class="col"></div>

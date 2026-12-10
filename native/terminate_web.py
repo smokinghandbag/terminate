@@ -459,9 +459,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/sessions':
             if not tmux.running():  # a tmux server started from this service would die with it
                 return self.reply(409, json.dumps({'error': 'no-server'}), 'application/json')
-            sid = tmux.create()
+            starter = {} if body.get('plain') is True else config.starter()
+            sid = tmux.create(starter.get('command', ''), starter.get('run', False))
             log(f'{device} opened session {sid}')
             self.reply(200, json.dumps({'id': sid}), 'application/json')
+        elif path == '/api/starter':
+            command, run = body.get('command'), body.get('run')
+            if not isinstance(command, str) or not isinstance(run, bool):
+                return self.reply(400, json.dumps({'error': 'bad-request'}), 'application/json')
+            log(f'{device} changed the starter command')
+            self.reply(200, json.dumps(config.set_starter(command, run)), 'application/json')
         elif path == '/api/sessions/end':
             sid = body.get('id')
             if not isinstance(sid, str) or not re.fullmatch(r'\$\d+', sid) \
@@ -485,7 +492,7 @@ class Handler(BaseHTTPRequestHandler):
                              'about': about, 'color': s['color'], 'clients': int(s['clients'] or 0),
                              'created': s['created'], 'rank': rank[s['id']]})
         return {'host': socket.gethostname(), 'device': device, 'sessions': sessions,
-                'typing': bool(config.load()['remote']['typing']),
+                'typing': bool(config.load()['remote']['typing']), 'starter': config.starter(),
                 'computer': monitor.snapshot(), 'usage': tokens.rows(live, info)}
 
     def websocket(self, sid, device, allowed):
