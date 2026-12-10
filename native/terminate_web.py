@@ -61,6 +61,7 @@ MAX_VIEWERS = 12
 viewers = threading.BoundedSemaphore(MAX_VIEWERS)
 monitor = stats.Monitor()
 tokens = claude.Tokens()
+history = claude.History()
 
 # The child only execs tmux, so forking from a threaded server is safe here.
 warnings.filterwarnings('ignore', category=DeprecationWarning, message='.*fork.*')
@@ -460,8 +461,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/sessions':
             if not tmux.running():  # a tmux server started from this service would die with it
                 return self.reply(409, json.dumps({'error': 'no-server'}), 'application/json')
-            starter = {} if body.get('plain') is True else config.starter()
-            sid = tmux.create(starter.get('command', ''), starter.get('run', False))
+            if 'reopen' in body:  # a closed Claude session from the history, by its id; never a command of the browser's
+                found = history.reopen(body['reopen']) if isinstance(body['reopen'], str) else None
+                if not found:
+                    return self.reply(404, json.dumps({'error': 'no-session'}), 'application/json')
+                sid = tmux.create(found[0], True, found[1])
+            else:
+                starter = {} if body.get('plain') is True else config.starter()
+                sid = tmux.create(starter.get('command', ''), starter.get('run', False))
             log(f'{device} opened session {sid}')
             self.reply(200, json.dumps({'id': sid}), 'application/json')
         elif path == '/api/starter':
@@ -494,6 +501,7 @@ class Handler(BaseHTTPRequestHandler):
                              'created': s['created'], 'rank': rank[s['id']]})
         return {'host': socket.gethostname(), 'device': device, 'sessions': sessions,
                 'typing': bool(config.load()['remote']['typing']), 'starter': config.starter(),
+                'history': history.rows(),
                 'computer': monitor.snapshot(), 'usage': tokens.rows(live, info)}
 
     def websocket(self, sid, device, allowed):
@@ -541,7 +549,7 @@ def main():
     port = int(config.load()['remote']['port'])
     servers = {}
     log(f'Terminate remote view for tmux server "{SOCKET}", port {port}')
-    threading.Thread(target=monitor.watch, args=(tokens.refresh,), daemon=True).start()
+    threading.Thread(target=monitor.watch, args=(tokens.refresh, history.record), daemon=True).start()
     while True:
         # Tailscale can come up after us, or change address: keep the listeners matching it.
         net = config.tailnet()

@@ -148,6 +148,31 @@ function render() {
   $('sessions').replaceChildren(...(sessions.length ? [...sessions].sort((a, b) => a.rank - b.rank).map(row)
     : [el('div', 'empty', loaded ? 'No sessions are running.' : 'Loading…')]));
 
+  // History: closed Claude sessions. With control on, each can be reopened as it was.
+  if (state.history) {
+    $('history-note').textContent = state.history.note;
+    $('history').replaceChildren(...(state.history.rows.length ? state.history.rows.map((past) => {
+      const node = el('div', 'past');
+      const words = el('span', 'words');
+      words.append(el('span', 'name', past.name), el('span', 'about', past.about));
+      node.append(words);
+      if (state.typing) {
+        const again = el('button', 'quiet', 'Reopen');
+        again.title = past.command;
+        again.onclick = async () => {
+          again.disabled = true; // one press is enough: it takes a moment to show as running
+          const made = await change('/api/sessions', { reopen: past.id });
+          if (made) {
+            await refresh();
+            go(made.id);
+          }
+        };
+        node.append(again);
+      }
+      return node;
+    }) : [el('div', 'none', 'None yet. A Claude session is listed here once it has closed.')]));
+  }
+
   // The starter command: shown to all, changed only with control on. Never overwritten mid-typing.
   if (state.starter) {
     if (document.activeElement !== $('starter-command')) $('starter-command').value = state.starter.command;
@@ -236,7 +261,7 @@ function renderReadings(computer, usage) {
 
 // Home's tiles sit in up to three columns, and a drag by the header moves one. Each browser keeps
 // its own arrangement: a list of tiles per column. With room for fewer columns, some share one.
-const TILES = [['computer', 'activity'], ['sessions'], ['containers', 'starter']]; // where each tile starts
+const TILES = [['computer', 'activity'], ['sessions', 'history'], ['containers', 'starter']]; // where each tile starts
 const SHARED = { 3: [[0], [1], [2]], 2: [[0, 2], [1]], 1: [[0, 1, 2]] };
 const tile = (id) => document.querySelector(`[data-tile="${id}"]`);
 const columnCount = () => (innerWidth >= 1180 ? 3 : innerWidth >= 760 ? 2 : 1);

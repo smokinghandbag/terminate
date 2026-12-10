@@ -59,9 +59,11 @@ class Tmux:
             result.append(s)
         return sorted(result, key=lambda s: int(s['id'][1:]))
 
-    def create(self, command='', run=False):
-        """A new session, by its id. A command is typed at its prompt, and run if asked."""
-        sid = self.run('new-session', '-d', '-P', '-F', '#{session_id}', '-c', os.path.expanduser('~'))
+    def create(self, command='', run=False, folder=''):
+        """A new session, by its id, in a folder (home unless given). A command is typed at its
+        prompt, and run if asked."""
+        folder = folder if folder and os.path.isdir(folder) else os.path.expanduser('~')
+        sid = self.run('new-session', '-d', '-P', '-F', '#{session_id}', '-c', folder)
         args = []
         for name, value in OPTIONS.items():
             args += ['set', '-t', sid, name, value, ';']

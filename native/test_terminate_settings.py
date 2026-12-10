@@ -4,6 +4,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -205,6 +206,53 @@ class TokensTest(unittest.TestCase):
                              [('Mine', 100, '1.7k', '2')])
         finally:
             claude.BASE = real
+
+
+class HistoryTest(unittest.TestCase):
+    def test_only_a_sessions_settings_are_kept_from_its_command_line(self):
+        argv = ['claude', '--dangerously-skip-permissions', '--resume', 'abc', '--model', 'opus', 'fix the bug',
+                '--add-dir', '../a', '../b', '-p', '--effort=high', '--session-id', 'x', '--remote-control']
+        self.assertEqual(claude.kept(argv), ['--dangerously-skip-permissions', '--model', 'opus', '--add-dir', '../a',
+                                             '../b', '--effort=high', '--remote-control'])
+        self.assertEqual(claude.kept(['claude', '--remote-control', 'My name', '--continue']),
+                         ['--remote-control', 'My name'])
+        self.assertEqual(claude.kept(['claude']), [])
+
+    def test_a_closed_session_is_reopened_as_it_was(self):
+        base = tempfile.mkdtemp(prefix='terminate-test-')
+        os.makedirs(f'{base}/sessions')
+        # A stand-in for a running session: a process whose command line carries claude's options.
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', '--dangerously-skip-permissions',
+                                  '--resume', 'old-id', '--model', 'opus', 'a prompt; rm -rf x'])
+        self.addCleanup(child.kill)
+        with open(f'{base}/sessions/{child.pid}.json', 'w') as f:
+            json.dump({'pid': child.pid, 'sessionId': 'aaaa-1111', 'kind': 'interactive', 'cwd': base,
+                       'name': 'TMUX: cc Test', 'version': '1.0.0', 'bridgeSessionId': 'session_x'}, f)
+        with open(f'{base}/sessions/1.json', 'w') as f:  # a background job is no session to reopen
+            json.dump({'pid': os.getpid(), 'sessionId': 'bbbb-2222', 'kind': 'background', 'cwd': base}, f)
+        real = claude.BASE, claude.HISTORY
+        claude.BASE, claude.HISTORY = base, f'{base}/history.json'
+        self.addCleanup(lambda: setattr(claude, 'BASE', real[0]) or setattr(claude, 'HISTORY', real[1]))
+
+        history = claude.History()
+        self.assertEqual(history.rows()['rows'], [])  # before the first look, nothing counts as closed
+        history.record(0)
+        self.assertEqual(history.rows()['rows'], [])  # it is running: nothing to reopen
+        self.assertIsNone(history.reopen('aaaa-1111'))
+        self.assertEqual(stat.S_IMODE(os.stat(claude.HISTORY).st_mode), 0o600)
+
+        child.kill()
+        child.wait()
+        history.record(0)
+        row, = history.rows()['rows']
+        command = 'claude --resume aaaa-1111 --dangerously-skip-permissions --model opus --remote-control'
+        self.assertEqual((row['name'], row['about'], row['command']),
+                         ('cc Test', 'Closed just now · skips permissions · remote control', command))
+        self.assertIsNone(history.reopen('bbbb-2222'))
+        self.assertIsNone(history.reopen('no such; rm -rf x'))
+        self.assertEqual(history.reopen('aaaa-1111'), (command, base))
+        self.assertEqual(history.rows()['rows'], [])  # off the list while it starts up again
+        self.assertIsNone(history.reopen('aaaa-1111'))  # a second press does not start it twice
 
 
 if __name__ == '__main__':

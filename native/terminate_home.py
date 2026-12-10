@@ -14,7 +14,7 @@ import terminate_stats as stats  # noqa: E402
 SPARK_HEIGHT = 30  # pixels for 100% of the CPU
 # Where each tile starts, a list per column; with room for fewer columns, some share one. The window
 # is at least so wide: so many columns. Keep in step with TILES and SHARED in web/app.js.
-TILES = [['computer', 'activity'], ['sessions'], ['containers', 'starter', 'options', 'shortcuts']]
+TILES = [['computer', 'activity'], ['sessions', 'history'], ['containers', 'starter', 'options', 'shortcuts']]
 SHARED = {3: [[0], [1], [2]], 2: [[0, 2], [1]], 1: [[0, 1, 2]]}
 WIDTHS = ((1180, 3), (760, 2), (0, 1))
 MOVE = [Gtk.TargetEntry.new('terminate-tile', Gtk.TargetFlags.SAME_APP, 0)]
@@ -115,8 +115,8 @@ class Home:
             grid.pack_start(box, True, True, 0)
         body.pack_start(grid, False, False, 0)
         self.tiles = {'computer': self.computer(), 'activity': self.activity(), 'sessions': self.overview(),
-                      'containers': self.containers(), 'starter': self.starter(), 'options': self.options(),
-                      'shortcuts': self.shortcuts()}
+                      'history': self.history(), 'containers': self.containers(), 'starter': self.starter(),
+                      'options': self.options(), 'shortcuts': self.shortcuts()}
         self.layout = config.tiles(config.load().get('tiles'), TILES)
         self.shown = 0  # columns on screen; set when the window's width is known
         self.page.connect('size-allocate', self.fit)
@@ -252,6 +252,16 @@ class Home:
         self.open_hidden.set_no_show_all(True)
         self.open_hidden.connect('clicked', lambda *_: self.app.open_all())
         for part in (self.rows, self.open_hidden):
+            card.pack_start(part, False, False, 0)
+        return card
+
+    def history(self):
+        """Claude sessions that have closed, to reopen as they were."""
+        card, _about = self.tile('history', 'History', 'Closed Claude sessions. Reopen one to pick it up where it left off.')
+        self.version = label('', 'about', wrap=True, max_width_chars=40)
+        self.version.set_no_show_all(True)
+        self.closed, self.closed_shown = column(8), None
+        for part in (self.version, self.closed):
             card.pack_start(part, False, False, 0)
         return card
 
@@ -501,6 +511,29 @@ class Home:
 
         self.token_total.set_text(usage['total'] if usage['rows'] else 'none yet')
         self.tokens.fill(usage['rows'])
+
+        past = self.app.history.rows()
+        self.version.set_text(past['note'])
+        self.version.set_visible(bool(past['note']))
+        if past['rows'] != self.closed_shown:
+            self.closed_shown = past['rows']
+            for child in self.closed.get_children():
+                child.destroy()
+            for entry in past['rows']:
+                words = column(1)
+                words.pack_start(label(entry['name'], 'option-title', ellipsize=Pango.EllipsizeMode.END), False, False, 0)
+                words.pack_start(label(entry['about'], 'about', ellipsize=Pango.EllipsizeMode.END), False, False, 0)
+                again = classes(Gtk.Button(label='Reopen', valign=Gtk.Align.CENTER), 'quiet')
+                again.set_tooltip_text(entry['command'])
+                again.connect('clicked', lambda _b, sid=entry['id']: self.app.new_tab(reopen=sid))
+                row = Gtk.Box(spacing=12)
+                row.pack_start(words, True, True, 0)
+                row.pack_start(again, False, False, 0)
+                self.closed.pack_start(row, False, False, 0)
+            if not past['rows']:
+                self.closed.pack_start(label('None yet. A Claude session is listed here once it has closed.',
+                                             'about', wrap=True, max_width_chars=40), False, False, 0)
+            self.closed.show_all()
 
         found = facts['containers']
         self.tiles['containers'].set_visible(bool(found))

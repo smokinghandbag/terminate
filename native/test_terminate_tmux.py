@@ -113,6 +113,14 @@ class TmuxTest(unittest.TestCase):
         tmux.kill(sid)
         tmux.type(sid, 'echo too late')  # the session is gone: nothing happens, nothing is raised
 
+    def test_9c_a_session_can_start_in_a_folder(self):
+        sid = tmux.create(folder='/tmp')
+        self.assertEqual(raw('display-message', '-p', '-t', sid, '#{pane_current_path}'), '/tmp')
+        tmux.kill(sid)
+        sid = tmux.create(folder='/no/such/folder')  # gone since: home instead
+        self.assertEqual(raw('display-message', '-p', '-t', sid, '#{pane_current_path}'), os.path.expanduser('~'))
+        tmux.kill(sid)
+
 
 if __name__ == '__main__':
     unittest.main()

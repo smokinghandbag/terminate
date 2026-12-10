@@ -339,6 +339,11 @@ class ServerTest(unittest.TestCase):
         self.typing(True)
         config.set_starter('', False)
 
+        # Reopening takes the id of a closed session in the history, never a command.
+        self.assertEqual(self.post('/api/sessions', {'reopen': 'no-such-session'}), (404, {'error': 'no-session'}))
+        self.assertEqual(self.post('/api/sessions', {'reopen': ['claude', '--resume']}), (404, {'error': 'no-session'}))
+        self.assertEqual(set(json.loads(self.get('/api/state')[1])['history']), {'note', 'rows'})
+
         self.assertEqual(self.post('/api/sessions/end', {'id': '$999'}), (404, {'error': 'no-session'}))
         self.assertEqual(self.post('/api/sessions/end', {'id': f"{made['id']}; kill-server"})[0], 404)
         self.assertEqual(self.post('/api/sessions/end', {'id': made['id']}), (200, {'ended': made['id']}))

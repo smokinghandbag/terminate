@@ -163,6 +163,15 @@ button.pill.home { --c: var(--text); padding: 6px 14px; display: inline-flex; al
 .trouble .dot { background: var(--amber); }
 .trouble span:last-child { color: var(--muted); }
 
+/* History: closed Claude sessions, each with a button to reopen it. */
+#history-note { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+#history-note:empty { display: none; }
+.past { display: flex; align-items: center; gap: 12px; padding: 7px 0; }
+.past .words { flex: 1; min-width: 0; }
+.past .name, .past .about { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.past .name { font-weight: 600; }
+.past .about, #history .none { color: var(--muted); font-size: 13px; }
+
 /* New sessions: the starter command and how it is used. */
 .field, .choice { display: block; margin-bottom: 14px; }
 .field b, .choice b { display: block; font-weight: 600; }

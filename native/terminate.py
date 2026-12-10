@@ -248,8 +248,9 @@ class App:
 
         # Home is always the first page. Session tabs follow it.
         # The readings keep themselves fresh on a thread of their own, also while Home is out of sight.
-        self.monitor, self.tokens = Monitor(), claude.Tokens()
-        threading.Thread(target=self.monitor.watch, args=(self.tokens.refresh,), daemon=True).start()
+        self.monitor, self.tokens, self.history = Monitor(), claude.Tokens(), claude.History()
+        threading.Thread(target=self.monitor.watch, args=(self.tokens.refresh, self.history.record),
+                         daemon=True).start()
         self.home = Home(self)
         hoverable(self.home.handle, self.home.pill)
         self.book.append_page(self.home.page, self.home.handle)
@@ -299,10 +300,17 @@ class App:
         tab.term.show()
         return n
 
-    def new_tab(self, plain=False):
-        """A new session in a new tab, started with the starter command unless a plain shell is asked for."""
-        starter = {} if plain else config.starter()
-        sid = self.tmux.create(starter.get('command', ''), starter.get('run', False))
+    def new_tab(self, plain=False, reopen=None):
+        """A new session in a new tab: started with the starter command, or as a plain shell, or
+        picking a closed Claude session from the history up again."""
+        if reopen:
+            found = self.history.reopen(reopen)
+            if not found:
+                return
+            sid = self.tmux.create(found[0], True, found[1])
+        else:
+            starter = {} if plain else config.starter()
+            sid = self.tmux.create(starter.get('command', ''), starter.get('run', False))
         s = next(s for s in self.tmux.sessions() if s['id'] == sid)
         self.book.set_current_page(self.add(s))
 

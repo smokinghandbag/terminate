@@ -69,6 +69,15 @@ down or into another column; the arrangement is kept (`tiles` in
   at work, then the rest; a session moves up as soon as its state changes.
   Click one to open it. **End** asks first, then closes the tmux session for
   good.
+- **History**: Claude Code sessions that have closed, the latest first.
+  **Reopen** starts one again in a new session, in its folder, with
+  `claude --resume` and the options it was started with (permissions, model
+  and so on), and with remote control if it had that on, however it was
+  switched on. Terminate notes these for every Claude session it sees running
+  (`~/.config/terminate/history.json`), so only sessions that ran since it was
+  installed are listed. The tile also says which version of Claude Code is
+  installed and how many open sessions still run an older one: end such a
+  session, reopen it here, and it runs the new version.
 - **Containers**, where Docker runs any: how many, the memory they hold, any
   that are unhealthy or restarting by name, and the few working hardest.
 - **New sessions**: a starter command, typed at the prompt of every session
@@ -99,7 +108,8 @@ user service, so it runs with the app closed and after a reboot) that shows the
 same tabs in a browser on your other devices. Its Home page has the same
 tiles (all but Options and Shortcuts), and each browser keeps its own
 arrangement of them. The starter command shows there too; a browser can
-change it only while control is on.
+change it, and reopen a session from History, only while control is on. To
+reopen, it names the session; the command is put together on this computer.
 
 While a session waits for you, the browser says so wherever you are: an amber
 dot on that session's pill and on Home, and, to be seen from another tab, a dot
