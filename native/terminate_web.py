@@ -48,6 +48,8 @@ STATIC = {
     '/': ('index.html', 'text/html; charset=utf-8'),
     '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
     '/style.css': ('style.css', 'text/css; charset=utf-8'),
+    '/icon.svg': ('icon.svg', 'image/svg+xml'),
+    '/icon.png': ('icon.png', 'image/png'),
     '/vendor/xterm.js': ('vendor/xterm.js', 'text/javascript; charset=utf-8'),
     '/vendor/xterm.css': ('vendor/xterm.css', 'text/css; charset=utf-8'),
     '/vendor/addon-fit.js': ('vendor/addon-fit.js', 'text/javascript; charset=utf-8'),

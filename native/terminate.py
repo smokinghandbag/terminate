@@ -224,7 +224,10 @@ class App:
 
         self.win = Gtk.Window(title='Terminate')
         self.win.set_default_size(1000, 640)
-        self.win.set_icon_name('utilities-terminal')
+        try:
+            self.win.set_icon_from_file(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'web', 'icon.png'))
+        except GLib.Error:
+            self.win.set_icon_name('utilities-terminal')
         self.win.connect('delete-event', self.quit)
         self.win.connect('key-press-event', self.key)
 

@@ -19,10 +19,10 @@ sudo apt install tmux python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91
 TERMINATE_SOCKET=default ./install.sh   # your everyday tmux server
 ```
 
-Copies the app to `~/.local/share/terminate`, adds `~/.local/bin/terminate` and
-a menu entry. To remove it, switch Remote view and Open at login off on Home,
-then delete those three and `~/.config/terminate`. Or run it in place:
-`./terminate.py`.
+Copies the app to `~/.local/share/terminate`, adds `~/.local/bin/terminate`, a
+menu entry and its icon (`~/.local/share/icons/hicolor/256x256/apps/terminate.png`).
+To remove it, switch Remote view and Open at login off on Home, then delete
+those four and `~/.config/terminate`. Or run it in place: `./terminate.py`.
 
 ## Behaviour
 
@@ -178,6 +178,12 @@ Shortcuts are the Electron app's Linux ones, plus Ctrl+Shift+R, Ctrl+Shift+S
 and Ctrl+Shift+H. Dragging in tmux copies to the
 clipboard (VTE ignores OSC 52, so the app watches tmux's paste buffers); hold
 Shift while dragging for a plain selection.
+
+## Icon
+
+A small robot with a prompt for a face, drawn on a 16 × 16 grid in
+`make_icon.py`. Running it writes `web/icon.svg` (the browser's tab icon) and
+`web/icon.png` (the desktop app's window and menu icon).
 
 ## Tests
 
