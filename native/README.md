@@ -101,6 +101,10 @@ tiles (all but Options and Shortcuts), and each browser keeps its own
 arrangement of them. The starter command shows there too; a browser can
 change it only while control is on.
 
+While a session waits for you, the browser says so wherever you are: an amber
+dot on that session's pill and on Home, and, to be seen from another tab, a dot
+on the tab's icon and a count in its title.
+
 Who can open it:
 
 - It listens only on this machine's Tailscale addresses and on loopback, port
@@ -187,8 +191,9 @@ Shift while dragging for a plain selection.
 ## Icon
 
 A small robot with a prompt for a face, drawn on a 16 × 16 grid in
-`make_icon.py`. Running it writes `web/icon.svg` (the browser's tab icon) and
-`web/icon.png` (the desktop app's window and menu icon).
+`make_icon.py`. Running it writes `web/icon.svg` (the browser's tab icon),
+`web/icon-alert.svg` (the same with an amber dot, shown while a session waits
+for you) and `web/icon.png` (the desktop app's window and menu icon).
 
 ## Tests
 

@@ -11,7 +11,7 @@ install -m 644 "$here"/terminate_tmux.py "$here"/terminate_claude.py "$here"/ter
   "$here"/terminate_home.py "$here"/terminate_stats.py "$share/"
 install -m 755 "$here/terminate.py" "$here/terminate_web.py" "$share/"
 install -m 644 "$here"/web/index.html "$here"/web/app.js "$here"/web/style.css \
-  "$here"/web/icon.svg "$here"/web/icon.png "$share/web/"
+  "$here"/web/icon.svg "$here"/web/icon-alert.svg "$here"/web/icon.png "$share/web/"
 install -m 644 "$here/web/icon.png" "$icons/terminate.png"
 install -m 644 "$here"/web/vendor/* "$share/web/vendor/"
 ln -sf "$share/terminate.py" "$HOME/.local/bin/terminate"

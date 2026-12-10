@@ -116,7 +116,14 @@ function render() {
   drawn = picture;
 
   const shown = current && sessionById(current);
-  document.title = shown ? `${shown.text} — Terminate` : 'Terminate';
+  // Sessions waiting for you: a count in the title and a dot on the tab's icon, to be seen from
+  // another tab; a dot on Home, to be seen from inside a session.
+  const waiting = sessions.filter((s) => s.kind === 'waiting').length;
+  document.title = (waiting ? `(${waiting}) ` : '') + (shown ? `${shown.text} — Terminate` : 'Terminate');
+  const icon = waiting ? '/icon-alert.svg' : '/icon.svg';
+  if ($('favicon').getAttribute('href') !== icon) $('favicon').href = icon;
+  $('home-button').classList.toggle('alert', waiting > 0);
+  $('home-button').title = waiting ? `${waiting} session${waiting === 1 ? ' is' : 's are'} waiting for you` : '';
   $('mode').textContent = state.typing ? 'Control on' : 'View only';
   $('mode').classList.toggle('typing', state.typing);
   $('home-button').classList.toggle('active', !current);
@@ -290,7 +297,7 @@ function moveTile(event, node) {
 
 // One pill in the strip: click opens, × closes it in this browser, drag moves it.
 function pill(session) {
-  const node = el('div', 'pill' + (session.id === current ? ' active' : ''));
+  const node = el('div', 'pill' + (session.id === current ? ' active' : '') + (session.kind === 'waiting' ? ' waiting' : ''));
   node.style.setProperty('--c', colour(session));
   node.dataset.key = keyOf(session);
   node.title = session.about;

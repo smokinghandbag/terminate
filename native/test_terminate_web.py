@@ -214,6 +214,7 @@ class ServerTest(unittest.TestCase):
         for path in web.STATIC:
             self.assertEqual(self.get(path)[0], 200, path)
         self.assertEqual(self.get('/icon.svg')[1].decode(), make_icon.svg())  # the icon files match their grid
+        self.assertEqual(self.get('/icon-alert.svg')[1].decode(), make_icon.svg(alert=True))
         self.assertEqual(self.get('/icon.png')[1], make_icon.png())
         self.assertEqual(self.get('/../terminate_web.py')[0], 404)
         self.assertEqual(self.get('/vendor/../../terminate_web.py')[0], 404)
