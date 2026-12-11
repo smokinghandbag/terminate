@@ -119,7 +119,7 @@ def held(scope):
 
 
 def machine_name(scope):
-    r"""'os-staging' from '…/machine-qemu\x2d1\x2dos\x2dstaging.scope': systemd spells '-' as \x2d."""
+    r"""'web-box' from '…/machine-qemu\x2d1\x2dweb\x2dbox.scope': systemd spells '-' as \x2d."""
     plain = re.sub(r'\\x([0-9a-f]{2})', lambda m: chr(int(m[1], 16)), os.path.basename(scope))
     return re.sub(r'^machine-qemu-\d+-|\.scope$', '', plain)
 

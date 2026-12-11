@@ -29,8 +29,8 @@ class ReadingTest(unittest.TestCase):
         self.assertEqual(stats.meter('Swap', 0, 0, '')['percent'], 0)
 
     def test_a_virtual_machine_is_named_as_libvirt_named_it(self):
-        scope = r'/sys/fs/cgroup/machine.slice/machine-qemu\x2d1\x2dos\x2dstaging.scope'
-        self.assertEqual(stats.machine_name(scope), 'os-staging')
+        scope = r'/sys/fs/cgroup/machine.slice/machine-qemu\x2d1\x2dweb\x2dbox.scope'
+        self.assertEqual(stats.machine_name(scope), 'web-box')
         self.assertEqual(stats.machine_name(r'machine-qemu\x2d12\x2dwin11.scope'), 'win11')
 
 
