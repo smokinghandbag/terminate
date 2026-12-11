@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#0f0f12">
+  <title>Terminate</title>
+  <link id="favicon" rel="icon" type="image/svg+xml" href="/icon.svg">
+  <link rel="apple-touch-icon" href="/icon.png">
+  <link rel="stylesheet" href="/vendor/xterm.css">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header id="strip">
+    <button id="home-button" class="pill home" type="button">Home</button>
+    <nav id="tabs" aria-label="Sessions"></nav>
+    <button id="new" class="round" type="button" title="New terminal" aria-label="New terminal" hidden>+</button>
+    <span id="mode" class="badge"></span>
+  </header>
+  <p id="flash" role="status" hidden></p>
+
+  <main id="home">
+    <div class="heading">
+      <h1>Terminate</h1>
+      <p id="summary"></p>
+    </div>
+    <!-- Up to three columns of tiles. app.js puts each tile in its column and lets a drag move it. -->
+    <div id="grid">
+      <div class="col">
+        <section class="card tile" data-tile="computer" aria-label="This computer">
+          <header class="grip">
+            <div class="words"><h2 id="computer-name"></h2><span id="computer-read"></span></div>
+            <figure>
+              <svg id="spark" width="120" height="30" viewBox="0 0 120 30" role="img">
+                <title id="spark-title"></title>
+                <path id="spark-area"/><path id="spark-line"/><circle id="spark-dot" r="2.5"/>
+              </svg>
+              <figcaption>CPU · last 2 min</figcaption>
+            </figure>
+          </header>
+          <div id="meters" class="meters"></div>
+        </section>
+        <section class="card tile" data-tile="activity" aria-label="Activity">
+          <header class="grip"><div class="words"><h2>Activity</h2></div></header>
+          <div id="stats"></div>
+          <h3>Tokens today <b id="tokens-total"></b></h3>
+          <div id="tokens" class="meters"></div>
+        </section>
+        <section class="card tile" data-tile="sessions" aria-label="Sessions">
+          <header class="grip"><div class="words"><h2>Sessions</h2><span>The ones waiting for you first, then the ones at work</span></div></header>
+          <div id="sessions"></div>
+        </section>
+        <section class="card tile" data-tile="history" aria-label="History">
+          <header class="grip"><div class="words"><h2>History</h2><span>Closed Claude sessions. Reopen one to pick it up where it left off.</span></div></header>
+          <p id="history-note"></p>
+          <div id="history"></div>
+        </section>
+        <section class="card tile" data-tile="containers" aria-label="Containers" hidden>
+          <header class="grip"><div class="words"><h2>Containers</h2><span id="containers-read"></span></div></header>
+          <div id="containers-trouble"></div>
+          <div id="containers" class="meters"></div>
+        </section>
+        <section class="card tile" data-tile="starter" aria-label="New sessions">
+          <header class="grip"><div class="words"><h2>New sessions</h2><span>What a session you open with + starts with</span></div></header>
+          <label class="field">
+            <b>Starter command</b>
+            <input id="starter-command" type="text" maxlength="500" placeholder="Nothing: a plain shell"
+                   spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off">
+            <span>Typed into every session you open with +, here or in Terminate on the computer.</span>
+          </label>
+          <label class="choice">
+            <input id="starter-run" type="checkbox">
+            <span><b>Run it straight away</b><span>Off: it waits at the prompt for you to press Enter.</span></span>
+          </label>
+          <p id="starter-note">
+            <button type="button" id="plain" class="quiet">Open a plain shell</button>
+            <span></span>
+          </p>
+        </section>
+      </div>
+      <div class="col"></div>
+      <div class="col"></div>
+    </div>
+    <p id="footnote"></p>
+  </main>
+
+  <main id="terminal" hidden>
+    <div id="toolbar">
+      <span id="about"></span>
+      <span class="spacer"></span>
+      <button type="button" id="smaller" aria-label="Smaller text">A−</button>
+      <button type="button" id="fit">Fit</button>
+      <button type="button" id="larger" aria-label="Larger text">A+</button>
+    </div>
+    <div id="screen"></div>
+    <p id="notice" hidden></p>
+    <div id="keys" hidden>
+      <button type="button" data-send="esc">Esc</button>
+      <button type="button" data-send="tab">Tab</button>
+      <button type="button" data-send="ctrl-c">Ctrl+C</button>
+      <button type="button" data-send="up" aria-label="Up">↑</button>
+      <button type="button" data-send="down" aria-label="Down">↓</button>
+      <button type="button" data-send="left" aria-label="Left">←</button>
+      <button type="button" data-send="right" aria-label="Right">→</button>
+      <button type="button" data-send="enter">Enter</button>
+    </div>
+  </main>
+
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/addon-fit.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
