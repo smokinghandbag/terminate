@@ -47,6 +47,14 @@ class AccessTest(unittest.TestCase):
         self.assertEqual(web.access('100.64.0.9', {**MINE, 'login': 'you@example.test'}, NET, listed), 'other-person')
         self.assertEqual(web.access('100.64.0.9', {**MINE, 'login': ''}, NET, listed), 'other-person')
 
+    def test_a_shared_machine_goes_by_its_list_alone(self):
+        shared = {**NET, 'shared': True}  # a tagged machine: it belongs to no one
+        yours = {**MINE, 'login': 'you@example.test'}
+        self.assertEqual(web.access('100.64.0.9', yours, shared, {'nMINE': 'x'}), 'ok')
+        self.assertEqual(web.access('100.64.0.9', yours, shared, {}), 'not-allowed')
+        self.assertEqual(web.access('100.64.0.9', {**yours, 'tagged': True}, shared, {'nMINE': 'x'}), 'server')
+        self.assertEqual(web.access('192.168.1.20', None, shared, {'nMINE': 'x'}), 'outside')
+
     def test_hosts(self):
         hosts = web.allowed_hosts(NET, 3017)
         for good in ('127.0.0.1:3017', 'localhost:3017', '100.64.0.1:3017', '[fd7a::1]:3017',

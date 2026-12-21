@@ -138,7 +138,8 @@ def is_local(ip, net):
 def access(ip, who, net, devices, direct=True):
     """Decide one request. Returns 'ok', or why not: 'outside' (not a tailnet device), 'server' (a
     tagged machine), 'other-person', 'not-allowed' (the owner's device, not switched on).
-    direct is False for a request a proxy vouched for: that is never "this computer", whatever
+    A shared machine (itself tagged) has no owner: there the allow-list alone decides, for any
+    person's device. direct is False for a request a proxy vouched for: that is never "this computer", whatever
     address the proxy reports, since a tunnel or another proxy on this machine would look the same."""
     if direct and is_local(ip, net):
         return 'ok'  # this computer
@@ -146,7 +147,7 @@ def access(ip, who, net, devices, direct=True):
         return 'outside'
     if who['tagged']:
         return 'server'
-    if not who['login'] or who['login'] != net['login']:
+    if not net.get('shared') and (not who['login'] or who['login'] != net['login']):
         return 'other-person'
     return 'ok' if who['id'] in devices else 'not-allowed'
 
@@ -413,7 +414,10 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(403, REFUSED.format(
                 title='This device is not switched on yet',
                 text=f'On <b>{host}</b>, open Terminate, go to Home, and under Remote view switch on '
-                     f'<b>{html.escape(who["name"])}</b>. Then reload this page.'), 'text/html; charset=utf-8')
+                     f'<b>{html.escape(who["name"])}</b>. Then reload this page.'
+                if sys.platform != 'darwin' else
+                f'On <b>{host}</b>, run <b>terminate-web allow {html.escape(who["name"])}</b> in a terminal. '
+                f'Then reload this page.'), 'text/html; charset=utf-8')
         else:
             self.reply(403, REFUSED.format(title='Terminate is not available here',
                                            text='This device may not see these terminals.'),
@@ -570,6 +574,37 @@ def main():
         time.sleep(20)
 
 
+def manage(words):
+    """The switches the desktop app has on Home, for a machine without it (a Mac):
+    devices | allow NAME | deny NAME | control on|off. Returns what to print."""
+    settings, net = config.load(), tailnet()
+    remote = settings['remote']
+    known = {d['name']: d for d in (net['devices'] if net else [])}
+    if words[:1] in (['allow'], ['deny']) and len(words) == 2:
+        name = words[1]
+        if words[0] == 'deny':
+            remote['devices'] = {i: n for i, n in remote['devices'].items() if n != name}
+        elif name in known:
+            remote['devices'][known[name]['id']] = name
+        else:
+            return f'No device called {name!r} on this tailnet. Devices: {", ".join(sorted(known)) or "none"}'
+    elif words[:1] == ['control'] and words[1:] in (['on'], ['off']):
+        remote['typing'] = words[1] == 'on'
+    elif words != ['devices']:
+        return 'Use: devices | allow NAME | deny NAME | control on|off'
+    config.save(settings)
+    allowed = set(remote['devices'])
+    lines = [f"{'allowed ' if d['id'] in allowed else '        '}{name}  {d.get('login', '')}".rstrip()
+             for name, d in sorted(known.items())]
+    lines += [f'allowed {n}  (not on the tailnet now)' for i, n in remote['devices'].items()
+              if i not in {d['id'] for d in known.values()}]
+    control = 'on: allowed devices can type, open and end sessions' if remote['typing'] else 'off: they can only watch'
+    return '\n'.join(lines + [f'Control is {control}.'])
+
+
 if __name__ == '__main__':
+    if sys.argv[1:]:
+        print(manage(sys.argv[1:]))
+        sys.exit(0)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     main()

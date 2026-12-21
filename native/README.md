@@ -198,6 +198,30 @@ and Ctrl+Shift+H. Dragging in tmux copies to the
 clipboard (VTE ignores OSC 52, so the app watches tmux's paste buffers); hold
 Shift while dragging for a plain selection.
 
+## On a Mac
+
+There is no desktop app for a Mac yet: GTK and VTE are Linux parts. The browser view runs there
+(tried on macOS 27, Apple silicon, Python 3.9 from Apple's command line tools, tmux 3.8a).
+
+```sh
+./install-mac.sh                  # serves your everyday tmux server at http://127.0.0.1:3017
+terminate-web devices             # the tailnet devices, and which are allowed in
+terminate-web allow my-laptop     # let one in; `deny` takes it out again
+terminate-web control on          # allowed devices may type, open and end sessions (off: watch only)
+./install-mac.sh remove
+```
+
+It installs under `~/.local` and as one LaunchAgent (`space.terminate.web`), which starts at login.
+Its log is `~/Library/Logs/terminate-web.log`. The `terminate-web` commands stand in for the
+switches the desktop app has on Home.
+
+- The computer's tile shows CPU, memory, swap, disk and uptime. Temperatures, graphics cards,
+  virtual machines and containers are not read on a Mac.
+- A tmux server has to be running already: start one in a terminal (`tmux`). The browser view never
+  starts it, because a server started from a service stops with that service.
+- On a shared Mac (one with a Tailscale tag, so it belongs to no person) any person's device can be
+  allowed. On your own Mac, as on Linux, only your own devices can.
+
 ## Icon
 
 A small robot with a prompt for a face, drawn on a 16 × 16 grid in

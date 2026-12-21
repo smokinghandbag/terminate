@@ -2,6 +2,7 @@
 import copy
 import json
 import os
+import shutil
 import subprocess
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -106,11 +107,20 @@ def mtime():
 
 # Tailscale
 
+# On a Mac the command comes inside the app, and is on no PATH.
+TAILSCALE = shutil.which('tailscale') or next(
+    (p for p in ('/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale',
+                 '/Applications/Tailscale.app/Contents/MacOS/Tailscale') if os.path.exists(p)), 'tailscale')
+
+
 def _json(command, *args):
     """`tailscale <command> --json <args>`, parsed. The flag goes before the arguments: after them,
     tailscale takes it for one more argument and refuses."""
     try:
-        out = subprocess.run(['tailscale', command, '--json', *args], capture_output=True, text=True, timeout=5)
+        # The Mac app's program is the app and the command in one. Started by a service it takes
+        # itself for the app, unless told.
+        out = subprocess.run([TAILSCALE, command, '--json', *args], capture_output=True, text=True, timeout=5,
+                             env={**os.environ, 'TAILSCALE_BE_CLI': '1'})
         return json.loads(out.stdout) if out.returncode == 0 else None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
@@ -118,9 +128,11 @@ def _json(command, *args):
 
 def tailnet():
     """This machine on its tailnet, or None when Tailscale is not running:
-    {'ips', 'name' (MagicDNS), 'login', 'devices': [{'id', 'name', 'os', 'online'}]}.
+    {'ips', 'name' (MagicDNS), 'login', 'shared', 'devices': [{'id', 'name', 'os', 'online', 'login'}]}.
     Devices are the other machines signed in as the same person. Tagged machines (servers) belong
-    to no one and are left out: they can never be allowed in."""
+    to no one and are left out: they can never be allowed in.
+    A machine that is itself tagged is 'shared': it belongs to no one, so nobody is "the same
+    person". Its devices are every person's machines, and the allow-list alone says who gets in."""
     status = _json('status')
     if not status or status.get('BackendState') != 'Running':
         return None
@@ -130,13 +142,15 @@ def tailnet():
         return None
     user = me.get('UserID')
     login = (status.get('User') or {}).get(str(user), {}).get('LoginName', '')
+    shared = bool(me.get('Tags'))
+    users = status.get('User') or {}
     devices = [
         {'id': p['ID'], 'name': p['DNSName'].split('.')[0] or p['HostName'], 'os': p.get('OS', ''),
-         'online': bool(p.get('Online'))}
+         'online': bool(p.get('Online')), 'login': users.get(str(p.get('UserID')), {}).get('LoginName', '')}
         for p in (status.get('Peer') or {}).values()
-        if p.get('UserID') == user and not p.get('Tags')
+        if (shared or p.get('UserID') == user) and not p.get('Tags')
     ]
-    return {'ips': ips, 'name': me.get('DNSName', '').rstrip('.'), 'login': login,
+    return {'ips': ips, 'name': me.get('DNSName', '').rstrip('.'), 'login': login, 'shared': shared,
             'devices': sorted(devices, key=lambda d: d['name'])}
 
 

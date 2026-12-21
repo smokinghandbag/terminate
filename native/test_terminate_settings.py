@@ -62,7 +62,7 @@ class TailscaleTest(unittest.TestCase):
             'UserProfile': {'LoginName': 'me@example.test'}}))
         self.assertEqual(config.whois('100.64.0.9'),
                          {'id': 'nABC', 'name': 'my-laptop', 'login': 'me@example.test', 'tagged': False})
-        self.assertEqual(calls, [['tailscale', 'whois', '--json', '100.64.0.9']])
+        self.assertEqual(calls, [[config.TAILSCALE, 'whois', '--json', '100.64.0.9']])
 
     def test_whois_of_a_stranger_is_nothing(self):
         self.run_with('peer not found', returncode=1)
@@ -80,7 +80,7 @@ class TailscaleTest(unittest.TestCase):
             'Peer': {'a': peer('nA', 'laptop', 1), 'b': peer('nB', 'server', 1, ['tag:prod']),
                      'c': peer('nC', 'theirs', 2)}}))
         net = config.tailnet()
-        self.assertEqual(calls, [['tailscale', 'status', '--json']])
+        self.assertEqual(calls, [[config.TAILSCALE, 'status', '--json']])
         self.assertEqual((net['ips'], net['name'], net['login']),
                          (['100.64.0.1', 'fd7a::1'], 'box.tail0.ts.net', 'me@example.test'))
         self.assertEqual([d['id'] for d in net['devices']], ['nA'])
