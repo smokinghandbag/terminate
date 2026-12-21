@@ -8,6 +8,8 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
+import sys
 import threading
 import time
 
@@ -27,6 +29,23 @@ KEPT = {'--dangerously-skip-permissions': 0, '--allow-dangerously-skip-permissio
         '--agent': 1, '--plugin-dir': 1, '--add-dir': '*', '--mcp-config': '*'}
 
 
+def process(pid):
+    """(parent's pid, when it started, command line) of a running process, or None. Linux says it
+    under /proc. A Mac has no /proc, so `ps` is asked; its command line comes back as one line, so a
+    word with a space in it arrives as two."""
+    try:
+        if sys.platform == 'darwin':
+            out = subprocess.run(['ps', '-o', 'ppid=,lstart=,args=', '-p', str(int(pid))], capture_output=True,
+                                 text=True, timeout=5, env={**os.environ, 'TZ': 'UTC', 'LC_ALL': 'C'}).stdout.split()
+            return out[0], ' '.join(out[1:6]), out[6:]
+        with open(f'/proc/{pid}/stat') as f:
+            fields = f.read().rsplit(')', 1)[1].split()
+        with open(f'/proc/{pid}/cmdline') as f:
+            return fields[1], fields[19], f.read().split('\0')[:-1]
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
+        return None
+
+
 def sessions():
     """{pid of a tmux pane: {'name', 'status', 'waiting', 'since', 'id'}}. A session is a child of the
     pane's shell, or the pane's own process, so it is listed under both pids."""
@@ -36,9 +55,8 @@ def sessions():
             with open(path) as f:
                 info = json.load(f)
             pid = str(info['pid'])
-            with open(f'/proc/{pid}/stat') as f:
-                ppid = f.read().rsplit(')', 1)[1].split()[1]
-        except (OSError, ValueError, KeyError, IndexError):
+            ppid = process(pid)[0]
+        except (OSError, ValueError, KeyError, TypeError):
             continue  # not running any more, or not a file we understand
         entry = {
             'name': (info.get('name') or '').removeprefix('TMUX: '),
@@ -220,12 +238,9 @@ class Tokens:
 def running(info):
     """Is the process a session file names still that session? Its start time is compared, because
     process ids come round again."""
-    try:
-        with open(f"/proc/{info['pid']}/stat") as f:
-            started = f.read().rsplit(')', 1)[1].split()[19]
-    except (OSError, IndexError, KeyError):
-        return False
-    return not info.get('procStart') or started == str(info['procStart'])
+    found = process(info.get('pid'))
+    # Claude Code records the start as the system tells it: a tick count on Linux, a date on a Mac.
+    return bool(found) and (not info.get('procStart') or found[1] == ' '.join(str(info['procStart']).split()))
 
 
 def kept(argv):
@@ -256,8 +271,14 @@ def reopening(entry):
 def installed():
     """The version of Claude Code a new session would run, '' when that cannot be told. Its
     installer keeps each version in a file named after it, and points `claude` at the current one."""
-    name = os.path.basename(os.path.realpath(shutil.which('claude') or os.path.expanduser('~/.local/bin/claude')))
-    return name if re.fullmatch(r'\d+(\.\d+)+', name) else ''
+    path = shutil.which('claude') or os.path.expanduser('~/.local/bin/claude')
+    for _ in range(8):  # on a Mac the version's file is itself a link, into an app bundle: stop at the name
+        if re.fullmatch(r'\d+(\.\d+)+', os.path.basename(path)):
+            return os.path.basename(path)
+        if not os.path.islink(path):
+            break
+        path = os.path.join(os.path.dirname(path), os.readlink(path))
+    return ''
 
 
 class History:
@@ -296,8 +317,7 @@ class History:
                 sid = info['sessionId']
                 if info.get('kind') != 'interactive' or not running(info):
                     continue
-                with open(f"/proc/{info['pid']}/cmdline") as f:
-                    argv = f.read().split('\0')[:-1]
+                argv = process(info['pid'])[2]
             except (OSError, ValueError, KeyError, TypeError):
                 continue
             live[sid] = info.get('version') or ''

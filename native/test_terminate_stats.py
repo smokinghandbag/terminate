@@ -114,5 +114,25 @@ class MonitorTest(unittest.TestCase):
         self.assertGreater(found['busiest'][0]['percent'], 0)
 
 
+
+class MacTest(unittest.TestCase):
+    def test_memory_from_a_mac(self):
+        vm_stat = ('Mach Virtual Memory Statistics: (page size of 16384 bytes)\n'
+                   'Pages free:                                     6022.\n'
+                   'Pages active:                                 102894.\n'
+                   'Pages inactive:                               101356.\n'
+                   'Pages speculative:                               691.\n'
+                   '"Translation faults":                      959420302.\n')
+        mem = stats.mac_memory(vm_stat, '8589934592\n', 'total = 3072.00M  used = 1503.69M  free = 1568.31M  (encrypted)')
+        self.assertEqual(mem['MemTotal'], 8 * 2 ** 30)
+        self.assertEqual(mem['MemAvailable'], (6022 + 101356 + 691) * 16384)
+        self.assertEqual(mem['SwapTotal'], 3072 * 2 ** 20)
+        self.assertEqual(round(mem['SwapFree'] / 2 ** 20, 2), 1568.31)
+
+    def test_nothing_to_read_is_not_a_crash(self):
+        self.assertEqual(stats.cpu_times(''), (0, 0))
+        self.assertEqual(stats.mac_memory('', '', '')['MemTotal'], 0)
+
+
 if __name__ == '__main__':
     unittest.main()

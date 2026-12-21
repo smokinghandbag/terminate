@@ -1,11 +1,14 @@
 """How hard this computer is working, and the virtual machines and containers on it, for both Home
 screens. Reads what the kernel publishes under /proc and /sys: nothing is asked of a virtual machine
-or a container itself. Only the containers' names and health come from Docker. No GTK imports."""
+or a container itself. Only the containers' names and health come from Docker. A Mac has neither
+folder: there the CPU, memory, swap and uptime come from the system's own tools, and temperatures,
+graphics cards, virtual machines and containers are not read. No GTK imports."""
 import collections
 import glob
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 
@@ -23,6 +26,7 @@ CPU_SENSORS = ('k10temp', 'zenpower', 'coretemp')
 MACHINES = '/sys/fs/cgroup/machine.slice/machine-qemu*.scope'
 CONTAINERS = '/sys/fs/cgroup/system.slice/docker-*.scope'
 BUSIEST = 4  # containers listed
+MAC = sys.platform == 'darwin'
 
 
 def text(path):
@@ -51,7 +55,42 @@ def first_number(path):
 def cpu_times(stat):
     """(working, all) ticks since boot, from the first line of /proc/stat."""
     ticks = [int(n) for n in stat.split('\n', 1)[0].split()[1:9]]  # guest time is already in user
+    if len(ticks) < 5:
+        return 0, 0
     return sum(ticks) - ticks[3] - ticks[4], sum(ticks)  # idle, and waiting for a disk, is not work
+
+
+def mac_cpu_times(host=[]):
+    """The same on a Mac, asked of its kernel: ticks as user, system, idle and nice."""
+    import ctypes
+    try:
+        system = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+        host = host or host.append(system.mach_host_self()) or host
+        ticks, count = (ctypes.c_uint * 4)(), ctypes.c_uint(4)
+        if system.host_statistics(host[0], 3, ticks, ctypes.byref(count)):  # 3: HOST_CPU_LOAD_INFO
+            return 0, 0
+    except (OSError, AttributeError):
+        return 0, 0
+    return ticks[0] + ticks[1] + ticks[3], sum(ticks)
+
+
+def run(*command):
+    """What a command prints, '' when it cannot run."""
+    try:
+        return subprocess.run(command, capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+
+
+def mac_memory(vm_stat, size, swap):
+    """The same names as /proc/meminfo gives, from a Mac's `vm_stat`, `sysctl -n hw.memsize` and
+    `sysctl -n vm.swapusage`. Free for programs: pages nothing holds, and pages only kept in case."""
+    page = int((re.search(r'page size of (\d+)', vm_stat) or [0, 4096])[1])
+    pages = dict((name, int(count)) for name, count in re.findall(r'^(.+?):\s+(\d+)\.$', vm_stat, re.M))
+    spare = sum(pages.get(f'Pages {kind}', 0) for kind in ('free', 'inactive', 'speculative'))
+    megabytes = dict((name, float(count) * 2 ** 20) for name, count in re.findall(r'(total|free) = ([\d.]+)M', swap))
+    return {'MemTotal': int(size.strip() or 0), 'MemAvailable': spare * page,
+            'SwapTotal': megabytes.get('total', 0), 'SwapFree': megabytes.get('free', 0)}
 
 
 def share(before, after):
@@ -144,7 +183,7 @@ class Monitor:
             now = time.monotonic()
             if now - self.at < wait:
                 return
-            times = cpu_times(text('/proc/stat'))
+            times = mac_cpu_times() if MAC else cpu_times(text('/proc/stat'))
             busy = share(self.last, times) if self.last else None
             if busy is not None:
                 self.history.append(busy)
@@ -189,11 +228,14 @@ class Monitor:
         """What a Home screen draws: a line of words, the CPU's last two minutes, and the meters."""
         with self.lock:
             history, groups, docker = list(self.history), dict(self.groups), self.docker
-        load = text('/proc/loadavg').split()[0]
+        load = f'{os.getloadavg()[0]:.2f}'
         meters = [meter('CPU', history[-1] if history else 0, 100, degrees(cpu_temperature()),
                         f'{os.cpu_count()} threads · load {load} over the last minute')]
         meters += gpus()
-        mem = memory(text('/proc/meminfo'))
+        if MAC:
+            mem = mac_memory(run('vm_stat'), run('sysctl', '-n', 'hw.memsize'), run('sysctl', '-n', 'vm.swapusage'))
+        else:
+            mem = memory(text('/proc/meminfo'))
         total, free = mem.get('MemTotal', 0), mem.get('MemAvailable', 0)
         meters.append(meter('Memory', total - free, total, f'{gb(total - free)} of {gb(total)} GB',
                             f'{gb(free)} GB is free for programs to use'))
@@ -212,8 +254,13 @@ class Monitor:
         words = [next(word for limit, word in WORDS if hardest < limit)]
         words += [f"{m['name'].lower()} nearly full" for m in meters
                   if m['level'] == 'full' and m['name'] in ('Memory', 'Disk')]
-        up = claude.ago(time.time() - float((text('/proc/uptime') or '0').split()[0]))
-        words.append('just started' if up == 'just now' else f'up {up}')
+        if MAC:
+            booted = re.search(r'sec = (\d+)', run('sysctl', '-n', 'kern.boottime'))
+            up = claude.ago(int(booted[1])) if booted else ''
+        else:
+            up = claude.ago(time.time() - float((text('/proc/uptime') or '0').split()[0]))
+        if up:
+            words.append('just started' if up == 'just now' else f'up {up}')
 
         # One row per virtual machine: how busy its own cores are, and how much of this computer's
         # memory it holds. What is free inside it, only the machine itself knows.
