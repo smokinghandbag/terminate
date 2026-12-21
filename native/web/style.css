@@ -1,0 +1,260 @@
+:root {
+  --strip: #0f0f12;
+  --surface: #1b1b1f; /* terminal background; keep in step with the theme in app.js and terminate.py */
+  --card: #232329;
+  --hover: #2b2b33;
+  --line: #2f2f37;
+  --text: #d7d7de;
+  --muted: #8b8b96;
+  --ink: #121216;
+  --amber: #e0af68;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+html, body { height: 100%; margin: 0; }
+
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  color: var(--text);
+  font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+
+/* Strip: Home, one pill per session, and what browsers may do. */
+#strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left));
+  padding-top: max(8px, env(safe-area-inset-top));
+  background: var(--strip);
+}
+#tabs { display: flex; gap: 6px; min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: none; }
+#tabs::-webkit-scrollbar { display: none; }
+
+.pill {
+  --c: var(--muted);
+  flex: none;
+  display: flex;
+  align-items: center;
+  max-width: 17rem;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c) 16%, transparent);
+  color: var(--c);
+  font-weight: 500;
+  font-size: 14px;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.pill:hover { background: color-mix(in srgb, var(--c) 30%, transparent); }
+.pill.active { background: var(--c); color: var(--ink); }
+.pill.dragging { opacity: 0.75; cursor: grabbing; box-shadow: 0 0 0 2px var(--c); }
+.pill .open { padding: 6px 4px 6px 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: inherit; }
+.pill .close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-right: 5px;
+  border-radius: 50%;
+  line-height: 1;
+  font-size: 15px;
+  opacity: 0.7;
+}
+.pill .close:hover { opacity: 1; background: color-mix(in srgb, currentColor 22%, transparent); }
+button.pill.home { --c: var(--text); padding: 6px 14px; display: inline-flex; align-items: center; }
+
+/* A session that waits for you carries an amber dot on its pill; Home carries one while any does. */
+.pill.waiting .open::before, .pill.home.alert::after {
+  content: ""; flex: none; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--amber); box-shadow: 0 0 0 2px var(--ink);
+}
+.pill.waiting .open::before { margin-right: 7px; vertical-align: 1px; }
+.pill.home.alert::after { margin-left: 8px; }
+
+.round {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+}
+.round:hover { background: var(--hover); color: var(--text); }
+
+#flash { margin: 0; padding: 9px 14px; background: var(--card); color: var(--amber); font-size: 14px; }
+
+.badge {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.badge.typing { border-color: var(--amber); color: var(--amber); }
+
+/* Home: a heading, then up to three columns of tiles. */
+#home { flex: 1; overflow-y: auto; padding: 20px 14px calc(28px + env(safe-area-inset-bottom)); }
+.heading, #grid, #footnote { max-width: 105rem; margin-left: auto; margin-right: auto; }
+.heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 12px; margin-bottom: 14px; }
+.heading h1 { margin: 0; font-size: 24px; letter-spacing: -0.01em; }
+.heading p { margin: 0; color: var(--muted); }
+#grid { display: flex; align-items: stretch; gap: 12px; }
+#grid.one { max-width: 44rem; }
+.col { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+#grid.moving .col { outline: 1px dashed var(--line); outline-offset: 5px; border-radius: 16px; }
+
+.card { background: var(--card); border-radius: 16px; padding: 6px; }
+.tile { padding: 14px 16px; }
+.tile.dragging { opacity: 0.75; box-shadow: 0 0 0 2px var(--text); }
+/* A tile is moved by its header. The six dots at its end say so. */
+.grip { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 12px; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.grip::after {
+  content: ""; flex: none; width: 9px; height: 15px; margin-top: 3px; opacity: 0.3;
+  background: radial-gradient(circle, currentColor 1.1px, transparent 1.5px) 0 0 / 5px 5px;
+}
+.grip:hover::after { opacity: 0.8; }
+.dragging .grip { cursor: grabbing; }
+.grip .words { flex: 1; min-width: 0; }
+.grip h2, .grip .words span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.grip h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.grip .words span { color: var(--muted); font-size: 13px; }
+.tile h3 { margin: 16px 0 10px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; font-weight: 400; }
+.tile h3 b { margin-left: 6px; color: var(--text); font-size: 15px; font-weight: 600; }
+
+#stats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.stat b { display: block; font-size: 26px; line-height: 1.1; }
+.stat span { color: var(--muted); font-size: 13px; }
+.stat.alert span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--amber); }
+
+/* The computer: a line of words, the CPU's last two minutes, and one meter per row. A meter is blue
+   until it runs high (amber), then nearly full (red); its track is a faint step of the same colour.
+   Other tiles list meters the same way, in a session's own colour. */
+.tile figure { flex: none; margin: 0; }
+.tile figcaption { color: var(--muted); font-size: 11px; text-align: right; }
+#spark, .meter { --level: #7aa2f7; }
+#spark.high, .meter.high { --level: var(--amber); }
+#spark.full, .meter.full { --level: #f7768e; }
+#spark { display: block; border-bottom: 1px solid var(--line); }
+#spark-line { fill: none; stroke: var(--muted); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
+#spark-area { fill: var(--muted); opacity: 0.14; }
+#spark-dot { fill: var(--level); }
+.meters { display: grid; grid-template-columns: minmax(0, auto) minmax(2.5rem, 1fr) auto minmax(0, auto); gap: 8px 10px; font-size: 13px; }
+.meters .group { grid-column: 1 / -1; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.meters .none { grid-column: 1 / -1; color: var(--muted); }
+.meter { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: center; }
+.meter .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.meter .track { height: 6px; border-radius: 999px; background: color-mix(in srgb, var(--level) 18%, transparent); overflow: hidden; }
+.meter .fill { display: block; height: 100%; border-radius: 999px; background: var(--level); transition: width 0.6s ease; }
+.meter .figure { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.meter .detail { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trouble { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+.trouble .dot { background: var(--amber); }
+.trouble span:last-child { color: var(--muted); }
+
+/* History: closed Claude sessions, each with a button to reopen it. */
+#history-note { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+#history-note:empty { display: none; }
+.past { display: flex; align-items: center; gap: 12px; padding: 7px 0; }
+.past .words { flex: 1; min-width: 0; }
+.past .name, .past .about { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.past .name { font-weight: 600; }
+.past .about, #history .none { color: var(--muted); font-size: 13px; }
+
+/* New sessions: the starter command and how it is used. */
+.field, .choice { display: block; margin-bottom: 14px; }
+.field b, .choice b { display: block; font-weight: 600; }
+.field span, .choice span span, #starter-note span { display: block; color: var(--muted); font-size: 13px; }
+.field input {
+  width: 100%; margin: 6px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface); color: var(--text); font: 14px/1.3 ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
+}
+.field input:focus { outline: none; border-color: #7aa2f7; }
+.field input:disabled, .choice input:disabled + span { opacity: 0.6; }
+.choice { display: flex; align-items: flex-start; gap: 10px; }
+.choice input { flex: none; width: 18px; height: 18px; margin: 2px 0 0; accent-color: #7aa2f7; }
+#starter-note { display: flex; align-items: center; gap: 10px; margin: 0; }
+
+.tile[data-tile="sessions"] { padding: 6px; }
+.tile[data-tile="sessions"] .grip { margin: 8px 10px 6px; }
+.session {
+  --c: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 0 0;
+  border-top: 1px solid var(--line);
+}
+.session .open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 11px;
+  text-align: left;
+}
+.session .open:hover { background: var(--hover); }
+.session:first-child, .empty:first-child { border-top: 0; }
+.session > .dot { margin-left: 12px; }
+.session > .words { padding: 12px 4px; }
+.dot { flex: none; width: 11px; height: 11px; border-radius: 50%; background: var(--c, var(--muted)); }
+.session.working .dot { box-shadow: 0 0 0 4px color-mix(in srgb, var(--c) 28%, transparent); }
+.session.waiting .dot { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--amber); }
+.tag.alert { background: none; border: 1px solid var(--amber); color: var(--amber); }
+.session .name { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session .about { display: block; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session .words { flex: 1; min-width: 0; }
+.session .chevron { color: var(--muted); }
+.tag { flex: none; padding: 2px 9px; border-radius: 999px; background: color-mix(in srgb, var(--text) 9%, transparent); color: var(--muted); font-size: 12px; }
+.session .end, .quiet, .danger { flex: none; padding: 6px 13px; border-radius: 999px; font-size: 13px; }
+.session .end { color: var(--muted); }
+.session .end:hover { background: color-mix(in srgb, #f7768e 18%, transparent); color: #f7768e; }
+.quiet { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.quiet:hover { background: color-mix(in srgb, var(--text) 17%, transparent); }
+.danger { background: #f7768e; color: var(--ink); font-weight: 600; }
+.danger:hover { background: #ff8fa3; }
+.empty { padding: 14px 12px; color: var(--muted); border-top: 1px solid var(--line); }
+#footnote { margin-top: 14px; padding: 0 4px; color: var(--muted); font-size: 13px; }
+
+/* Terminal */
+#terminal { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#toolbar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; color: var(--muted); font-size: 13px; }
+#toolbar .spacer { flex: 1; }
+#toolbar #about { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+#toolbar button, #keys button {
+  flex: none;
+  padding: 5px 11px;
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 13px;
+}
+#toolbar button:hover, #keys button:hover { background: var(--hover); }
+#toolbar button.on { background: var(--text); color: var(--ink); }
+/* No padding here: the terminal is fitted to this box's own width and height. */
+#screen { flex: 1; min-height: 0; margin: 0 6px; overflow: hidden; }
+#screen.scroll { overflow: auto; -webkit-overflow-scrolling: touch; }
+#screen .xterm { display: inline-block; vertical-align: top; }
+#screen .xterm-viewport { overflow: hidden !important; } /* tmux keeps the history; nothing to scroll here */
+#notice { margin: 0; padding: 10px 14px; background: var(--card); color: var(--amber); font-size: 14px; }
+#keys {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 8px max(10px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  background: var(--strip);
+}
+#keys button { padding: 8px 14px; font-size: 14px; }
